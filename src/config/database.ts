@@ -38,3 +38,11 @@ export function isUniqueViolation(error: unknown): boolean {
     (error as { code?: unknown }).code === '23505'
   );
 }
+
+export function getUniqueViolationConstraint(error: unknown): string | null {
+  if (!isUniqueViolation(error)) {
+    return null;
+  }
+  const constraint = (error as { constraint?: unknown }).constraint;
+  return typeof constraint === 'string' ? constraint : null;
+}

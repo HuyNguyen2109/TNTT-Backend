@@ -39,7 +39,7 @@ npm test                      # Vitest unit + Supertest integration tests
 | GET | `/api/v1/users` | Paginated list (Bearer JWT, cache-aside) |
 | GET | `/api/v1/users/me` | Authenticated user's profile (Bearer JWT, cache-aside) |
 | GET | `/api/v1/users/:id` | Profile by id (Bearer JWT, cache-aside) |
-| PATCH | `/api/v1/users/:id` | Update profile (self or Admin/root; role changes Admin-only) |
+| PATCH | `/api/v1/users/:id` | Update profile (self or Admin/root; role and `sso_link_verified` changes Admin-only) |
 | DELETE | `/api/v1/users/:id` | Delete user (Admin/root only) |
 
 Success responses use `{ success: true, data, meta? }`; errors use
@@ -56,19 +56,37 @@ provisioned user (no auto-provisioning; there is no username fallback).
 
 Account resolution is bound to the immutable OIDC `sub`:
 
-- Returning identities are matched by `users.sso_subject = sub`, even if the
-  token's email is missing, unverified, or has changed.
+- Returning identities are matched by `users.sso_subject = sub` regardless of
+  `sso_link_verified`, even if the token's email is missing, unverified, or has
+  changed.
 - On first login, an existing account can only be linked via a verified email
-  (`email_verified === true`). The account's `sso_subject` is bound atomically.
+  (`email_verified === true`) when the account is eligible for SSO linking
+  (`users.sso_link_verified = true`). The account's `sso_subject` is bound
+  atomically; binding does not change `updated_at`.
 - Accounts already bound to a different subject return
   `403 SSO_IDENTITY_CONFLICT`; rebinding is never performed.
-- Unknown subjects without a matching verified email return
-  `403 USER_NOT_FOUND`.
+- Unknown subjects, accounts without a verified email match, and ineligible
+  accounts return `403 USER_NOT_FOUND`.
 
 `users.sso_subject` is added by migration `0002_sso_identity.sql` and is never
 included in public `User` responses. Migration 0002 also adds unique partial
 indexes on `sso_subject` and `LOWER(email)`; clean duplicate emails before
-applying it to an existing database.
+applying it to an existing database. Duplicate email conflicts return
+`409 EMAIL_TAKEN`; duplicate usernames return `409 USERNAME_TAKEN`.
+
+`users.sso_link_verified` is added by migration `0003_sso_link_eligibility.sql`
+to prevent pre-hijacking via unverified self-registered emails. Existing
+accounts are grandfathered as `true` at migration time. New public
+registrations default to `false` and cannot be used for first-time SSO linking
+until an Admin/root verifies the account with
+`PATCH /api/v1/users/:id { "sso_link_verified": true }`; unverified
+public-registration accounts receive `403 USER_NOT_FOUND` on first SSO login
+and are never auto-bound.
+
+`sso_subject` bindings are stored globally for the single configured
+`OIDC_ISSUER_URL`. Changing the issuer or realm requires clearing
+`users.sso_subject` values (or migrating them to the new issuer's subjects),
+because old bindings are not valid for the new issuer.
 
 `OIDC_ISSUER_URL` must match the IdP `iss` claim exactly, including any trailing
 slash. The SSO verify rate limiter (`sso-verify` scope) keys by request IP,

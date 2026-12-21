@@ -69,6 +69,7 @@ export interface UpdateUserInput {
   holy_birthday?: string | null;
   type?: string;
   class?: string | null;
+  sso_link_verified?: boolean;
 }
 
 export interface UserPatch {
@@ -82,6 +83,7 @@ export interface UserPatch {
   holy_birthday?: string | null;
   type?: string;
   class?: string | null;
+  ssoLinkVerified?: boolean;
 }
 
 export interface ListUsersQuery {

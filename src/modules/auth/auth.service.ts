@@ -31,7 +31,7 @@ export async function verifySsoToken(idToken: string): Promise<LoginResult> {
   let user = await usersRepository.findUserBySsoSubject(identity.sub);
 
   if (!user && identity.email) {
-    const matched = await usersRepository.findUserByEmail(identity.email);
+    const matched = await usersRepository.findSsoLinkableUserByEmail(identity.email);
     if (!matched) {
       throw userNotFound();
     }

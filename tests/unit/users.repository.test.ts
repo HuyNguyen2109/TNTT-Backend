@@ -75,30 +75,33 @@ describe('usersRepository SSO lookup', () => {
     expect(user).not.toHaveProperty('ssoSubject');
   });
 
-  it('findUserByEmail uses a parameterized case-insensitive lookup and returns the internal record', async () => {
+  it('findSsoLinkableUserByEmail filters on eligibility and returns the internal record', async () => {
     mockRows([userRow]);
 
-    const record = await usersRepository.findUserByEmail('Alice@Example.com');
+    const record = await usersRepository.findSsoLinkableUserByEmail('Alice@Example.com');
 
     expect(db.query).toHaveBeenCalledWith(
-      expect.stringMatching(/WHERE LOWER\(email\) = LOWER\(\$1\)/),
+      expect.stringMatching(
+        /WHERE LOWER\(email\) = LOWER\(\$1\) AND sso_link_verified = true\s+LIMIT 1/,
+      ),
       ['Alice@Example.com'],
     );
     expect(record).toEqual({ ...baseUser, ssoSubject: 'subject-123' });
     expect(record).not.toHaveProperty('passwordHash');
   });
 
-  it('bindSsoSubject atomically binds only an unbound or same-subject account', async () => {
+  it('bindSsoSubject atomically binds without touching updated_at', async () => {
     mockRows([userRow]);
 
     const user = await usersRepository.bindSsoSubject(42, 'subject-123');
 
-    expect(db.query).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /UPDATE users[\s\S]*SET sso_subject = \$1[\s\S]*WHERE id = \$2 AND \(sso_subject IS NULL OR sso_subject = \$1\)/,
-      ),
-      ['subject-123', 42],
+    const [sql, params] = vi.mocked(db.query).mock.calls[0]!;
+    expect(sql).toMatch(
+      /UPDATE users[\s\S]*SET sso_subject = \$1[\s\S]*WHERE id = \$2 AND \(sso_subject IS NULL OR sso_subject = \$1\)/,
     );
+    const setClause = sql.match(/SET[\s\S]*?WHERE/)?.[0] ?? '';
+    expect(setClause).not.toMatch(/updated_at/);
+    expect(params).toEqual(['subject-123', 42]);
     expect(user).toEqual(baseUser);
     expect(user).not.toHaveProperty('passwordHash');
     expect(user).not.toHaveProperty('ssoSubject');
@@ -108,5 +111,42 @@ describe('usersRepository SSO lookup', () => {
     mockRows([]);
 
     await expect(usersRepository.bindSsoSubject(42, 'subject-123')).resolves.toBeNull();
+  });
+
+  it('createUser inserts public registrations with sso_link_verified = false', async () => {
+    mockRows([userRow]);
+
+    const user = await usersRepository.createUser({
+      username: 'alice',
+      passwordHash: 'scrypt:salt:hash',
+      email: 'alice@example.com',
+      holyname: 'Maria',
+      fullname: 'Alice Nguyen',
+      phone_number: '0900000000',
+      birthday: '1996-03-27',
+      holy_birthday: '1996-06-29',
+      type: 'Member',
+      class: 'BD1A',
+    });
+
+    const [sql, params] = vi.mocked(db.query).mock.calls[0]!;
+    expect(sql).toMatch(/INSERT INTO users[\s\S]*sso_link_verified[\s\S]*VALUES[\s\S]*FALSE/);
+    expect(params).toHaveLength(10);
+    expect(user).toEqual(baseUser);
+    expect(user).not.toHaveProperty('ssoLinkVerified');
+  });
+
+  it('updateUser maps ssoLinkVerified to sso_link_verified without exposing it', async () => {
+    mockRows([userRow]);
+
+    const user = await usersRepository.updateUser(42, { ssoLinkVerified: true });
+
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringMatching(/SET sso_link_verified = \$1/),
+      [true, 42],
+    );
+    expect(user).toEqual(baseUser);
+    expect(user).not.toHaveProperty('ssoLinkVerified');
+    expect(user).not.toHaveProperty('sso_link_verified');
   });
 });

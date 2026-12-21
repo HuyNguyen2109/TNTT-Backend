@@ -7,7 +7,7 @@ vi.mock('../../src/modules/auth/sso.verifier', () => ({
 
 vi.mock('../../src/modules/users/users.repository', () => ({
   findUserBySsoSubject: vi.fn(),
-  findUserByEmail: vi.fn(),
+  findSsoLinkableUserByEmail: vi.fn(),
   bindSsoSubject: vi.fn(),
 }));
 
@@ -42,7 +42,7 @@ const unboundSsoRecord: SsoUserRecord = { ...baseUser, ssoSubject: null };
 beforeEach(() => {
   vi.mocked(verifyIdToken).mockReset();
   vi.mocked(usersRepository.findUserBySsoSubject).mockReset();
-  vi.mocked(usersRepository.findUserByEmail).mockReset();
+  vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockReset();
   vi.mocked(usersRepository.bindSsoSubject).mockReset();
 });
 
@@ -55,7 +55,7 @@ describe('authService.verifySsoToken', () => {
 
     expect(verifyIdToken).toHaveBeenCalledWith('oidc-id-token');
     expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
     expect(result.user).toEqual(baseUser);
     expect(result.user).not.toHaveProperty('passwordHash');
@@ -79,29 +79,47 @@ describe('authService.verifySsoToken', () => {
     const result = await authService.verifySsoToken('oidc-id-token');
 
     expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(result.user).toEqual(baseUser);
   });
 
-  it('links an unbound account by verified email and binds sso_subject', async () => {
+  it('links an eligible (sso_link_verified=true) account by verified email and binds sso_subject', async () => {
     vi.mocked(verifyIdToken).mockResolvedValue({
       sub: 'subject-123',
       email: 'Alice@Example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(unboundSsoRecord);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(unboundSsoRecord);
     vi.mocked(usersRepository.bindSsoSubject).mockResolvedValue(baseUser);
 
     const result = await authService.verifySsoToken('oidc-id-token');
 
-    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('Alice@Example.com');
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('Alice@Example.com');
     expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
     expect(result.user).toEqual(baseUser);
+    expect(result.user.updatedAt).toBe(baseUser.updatedAt);
     expect(result.user).not.toHaveProperty('ssoSubject');
     expect(result.user).not.toHaveProperty('passwordHash');
 
     const decoded = jwt.verify(result.token, env.JWT_SECRET) as jwt.JwtPayload;
     expect(decoded.sub).toBe('42');
+  });
+
+  it('rejects an ineligible local account (sso_link_verified=false) with USER_NOT_FOUND', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(null);
+
+    await expect(authService.verifySsoToken('oidc-id-token')).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'USER_NOT_FOUND',
+      message: 'No account is provisioned for this SSO identity',
+    });
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
   it('does not rebind an account that already has a different sso_subject', async () => {
@@ -110,7 +128,7 @@ describe('authService.verifySsoToken', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
       ...baseUser,
       ssoSubject: 'existing-subject',
     });
@@ -128,7 +146,7 @@ describe('authService.verifySsoToken', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(unboundSsoRecord);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(unboundSsoRecord);
     vi.mocked(usersRepository.bindSsoSubject).mockRejectedValue(
       Object.assign(new Error('duplicate key value'), { code: '23505' }),
     );
@@ -145,7 +163,7 @@ describe('authService.verifySsoToken', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
       ...baseUser,
       ssoSubject: 'subject-123',
     });
@@ -166,7 +184,7 @@ describe('authService.verifySsoToken', () => {
       code: 'USER_NOT_FOUND',
       message: 'No account is provisioned for this SSO identity',
     });
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
@@ -181,7 +199,7 @@ describe('authService.verifySsoToken', () => {
       statusCode: 403,
       code: 'USER_NOT_FOUND',
     });
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
@@ -191,7 +209,7 @@ describe('authService.verifySsoToken', () => {
       email: 'missing@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(null);
 
     await expect(authService.verifySsoToken('oidc-id-token')).rejects.toMatchObject({
       statusCode: 403,
@@ -211,7 +229,7 @@ describe('authService.verifySsoToken', () => {
       code: 'INVALID_SSO_TOKEN',
     });
     expect(usersRepository.findUserBySsoSubject).not.toHaveBeenCalled();
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 });

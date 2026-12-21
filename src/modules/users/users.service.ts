@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { isUniqueViolation } from '../../config/database';
+import { getUniqueViolationConstraint, isUniqueViolation } from '../../config/database';
 import { issueAccessToken } from '../auth/auth.tokens';
 import { env } from '../../config/env';
 import {
@@ -29,6 +29,17 @@ import type {
 
 const SCRYPT_KEY_LENGTH = 64;
 const PASSWORD_SALT_BYTES = 16;
+const EMAIL_UNIQUE_CONSTRAINT = 'users_email_lower_unique_idx';
+
+function mapUniqueViolation(error: unknown): AppError | null {
+  if (!isUniqueViolation(error)) {
+    return null;
+  }
+  if (getUniqueViolationConstraint(error) === EMAIL_UNIQUE_CONSTRAINT) {
+    return AppError.conflict('EMAIL_TAKEN', 'Email is already registered');
+  }
+  return AppError.conflict('USERNAME_TAKEN', 'Username is already registered');
+}
 
 function deriveKey(password: string, salt: string, keyLength: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -161,8 +172,9 @@ export async function register(input: CreateUserInput): Promise<User> {
   try {
     created = await usersRepository.createUser(record);
   } catch (error) {
-    if (isUniqueViolation(error)) {
-      throw AppError.conflict('USERNAME_TAKEN', 'Username is already registered');
+    const conflict = mapUniqueViolation(error);
+    if (conflict) {
+      throw conflict;
     }
     throw error;
   }
@@ -212,6 +224,12 @@ export async function update(
   if (!isAdmin && input.type !== undefined) {
     throw AppError.forbidden('FORBIDDEN', 'Only administrators can change a user role');
   }
+  if (!isAdmin && input.sso_link_verified !== undefined) {
+    throw AppError.forbidden(
+      'FORBIDDEN',
+      'Only administrators can change SSO link verification',
+    );
+  }
 
   const patch: UserPatch = {};
   if (input.username !== undefined) patch.username = input.username;
@@ -224,13 +242,15 @@ export async function update(
   if (input.holy_birthday !== undefined) patch.holy_birthday = input.holy_birthday;
   if (input.type !== undefined) patch.type = input.type;
   if (input.class !== undefined) patch.class = input.class;
+  if (input.sso_link_verified !== undefined) patch.ssoLinkVerified = input.sso_link_verified;
 
   let updated: User | null;
   try {
     updated = await usersRepository.updateUser(id, patch);
   } catch (error) {
-    if (isUniqueViolation(error)) {
-      throw AppError.conflict('USERNAME_TAKEN', 'Username is already registered');
+    const conflict = mapUniqueViolation(error);
+    if (conflict) {
+      throw conflict;
     }
     throw error;
   }

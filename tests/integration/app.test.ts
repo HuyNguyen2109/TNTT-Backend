@@ -23,6 +23,18 @@ vi.mock('../../src/config/database', () => ({
     error !== null &&
     'code' in error &&
     (error as { code?: unknown }).code === '23505',
+  getUniqueViolationConstraint: (error: unknown) => {
+    if (
+      typeof error !== 'object' ||
+      error === null ||
+      !('code' in error) ||
+      (error as { code?: unknown }).code !== '23505'
+    ) {
+      return null;
+    }
+    const constraint = (error as { constraint?: unknown }).constraint;
+    return typeof constraint === 'string' ? constraint : null;
+  },
   checkDatabaseConnection: vi.fn(),
   closeDatabase: vi.fn(),
 }));
@@ -32,7 +44,7 @@ vi.mock('../../src/modules/users/users.repository', () => ({
   findUserById: vi.fn(),
   findUserCredentialsByUsername: vi.fn(),
   findUserBySsoSubject: vi.fn(),
-  findUserByEmail: vi.fn(),
+  findSsoLinkableUserByEmail: vi.fn(),
   bindSsoSubject: vi.fn(),
   listUsers: vi.fn(),
   updateUser: vi.fn(),
@@ -117,7 +129,7 @@ beforeEach(() => {
   vi.mocked(usersRepository.findUserById).mockReset();
   vi.mocked(usersRepository.findUserCredentialsByUsername).mockReset();
   vi.mocked(usersRepository.findUserBySsoSubject).mockReset();
-  vi.mocked(usersRepository.findUserByEmail).mockReset();
+  vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockReset();
   vi.mocked(usersRepository.bindSsoSubject).mockReset();
   vi.mocked(usersRepository.listUsers).mockReset();
   vi.mocked(usersRepository.updateUser).mockReset();
@@ -334,6 +346,92 @@ describe('users HTTP flow', () => {
     expect(allowed.body).toEqual({ success: true, data: null });
     expect(usersRepository.deleteUser).toHaveBeenCalledWith(42);
   });
+
+  it('lets only Admin/root change sso_link_verified', async () => {
+    const forbidden = await request(app)
+      .patch('/api/v1/users/42')
+      .set(auth(memberToken))
+      .send({ sso_link_verified: true });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.error.code).toBe('FORBIDDEN');
+    expect(usersRepository.updateUser).not.toHaveBeenCalled();
+
+    vi.mocked(usersRepository.updateUser).mockResolvedValue(baseUser);
+    const allowed = await request(app)
+      .patch('/api/v1/users/42')
+      .set(auth(adminToken))
+      .send({ sso_link_verified: true });
+
+    expect(allowed.status).toBe(200);
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, { ssoLinkVerified: true });
+    expect(allowed.body).toEqual({ success: true, data: baseUser });
+    expect(JSON.stringify(allowed.body)).not.toContain('sso_link_verified');
+  });
+
+  it('maps duplicate registration email and username constraints to distinct conflict codes', async () => {
+    vi.mocked(usersRepository.createUser).mockRejectedValueOnce(
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_email_lower_unique_idx',
+      }),
+    );
+    const emailResponse = await request(app).post('/api/v1/users/register').send({
+      username: 'alice',
+      password: 'password123',
+      fullname: 'Alice Nguyen',
+      email: 'alice@example.com',
+    });
+    expect(emailResponse.status).toBe(409);
+    expect(emailResponse.body).toMatchObject({
+      success: false,
+      error: { code: 'EMAIL_TAKEN', message: 'Email is already registered' },
+    });
+
+    vi.mocked(usersRepository.createUser).mockRejectedValueOnce(
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_username_key',
+      }),
+    );
+    const usernameResponse = await request(app).post('/api/v1/users/register').send({
+      username: 'alice',
+      password: 'password123',
+      fullname: 'Alice Nguyen',
+    });
+    expect(usernameResponse.status).toBe(409);
+    expect(usernameResponse.body.error.code).toBe('USERNAME_TAKEN');
+  });
+
+  it('maps duplicate update email and username constraints to distinct conflict codes', async () => {
+    vi.mocked(usersRepository.updateUser).mockRejectedValueOnce(
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_email_lower_unique_idx',
+      }),
+    );
+    const emailResponse = await request(app)
+      .patch('/api/v1/users/42')
+      .set(auth(memberToken))
+      .send({ email: 'taken@example.com' });
+    expect(emailResponse.status).toBe(409);
+    expect(emailResponse.body).toMatchObject({
+      success: false,
+      error: { code: 'EMAIL_TAKEN', message: 'Email is already registered' },
+    });
+
+    vi.mocked(usersRepository.updateUser).mockRejectedValueOnce(
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_username_key',
+      }),
+    );
+    const usernameResponse = await request(app)
+      .patch('/api/v1/users/42')
+      .set(auth(memberToken))
+      .send({ username: 'taken' });
+    expect(usernameResponse.status).toBe(409);
+    expect(usernameResponse.body.error.code).toBe('USERNAME_TAKEN');
+  });
 });
 
 describe('sso verify HTTP flow', () => {
@@ -348,7 +446,7 @@ describe('sso verify HTTP flow', () => {
     expect(response.status).toBe(200);
     expect(verifyIdToken).toHaveBeenCalledWith('oidc-id-token');
     expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
     expect(response.body).toEqual({
       success: true,
@@ -387,7 +485,7 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(200);
     expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(response.body.data.user).toEqual(baseUser);
   });
 
@@ -397,7 +495,7 @@ describe('sso verify HTTP flow', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
       ...baseUser,
       ssoSubject: null,
     });
@@ -408,7 +506,7 @@ describe('sso verify HTTP flow', () => {
       .set(auth('oidc-id-token'));
 
     expect(response.status).toBe(200);
-    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
     expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
     expect(response.body.data.user).toEqual(baseUser);
     expect(response.body.data.user).not.toHaveProperty('ssoSubject');
@@ -421,7 +519,7 @@ describe('sso verify HTTP flow', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
       ...baseUser,
       ssoSubject: 'existing-subject',
     });
@@ -442,7 +540,7 @@ describe('sso verify HTTP flow', () => {
       email: 'alice@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
       ...baseUser,
       ssoSubject: null,
     });
@@ -465,7 +563,7 @@ describe('sso verify HTTP flow', () => {
       email: 'missing@example.com',
     });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(null);
 
     const response = await request(app)
       .post('/api/v1/auth/sso/verify')
@@ -482,6 +580,25 @@ describe('sso verify HTTP flow', () => {
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
+  it('rejects a first-time SSO login for an unverified public-registration account', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(null);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('USER_NOT_FOUND');
+    expect(response.body.data).toBeUndefined();
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
+  });
+
   it('rejects an unknown subject without verified email as USER_NOT_FOUND', async () => {
     vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-404' });
     vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
@@ -492,7 +609,7 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(403);
     expect(response.body.error.code).toBe('USER_NOT_FOUND');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 

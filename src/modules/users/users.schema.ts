@@ -49,6 +49,7 @@ export const updateUserSchema = z
     holy_birthday: dateOnlySchema.nullable().optional(),
     type: z.enum(['Member', 'Admin']).optional(),
     class: z.string().trim().max(100).nullable().optional(),
+    sso_link_verified: z.boolean().optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided',
