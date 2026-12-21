@@ -18,7 +18,7 @@ declare global {
   }
 }
 
-function extractBearerToken(header: string | undefined): string | null {
+export function extractBearerToken(header: string | undefined): string | null {
   if (!header || !header.startsWith('Bearer ')) {
     return null;
   }

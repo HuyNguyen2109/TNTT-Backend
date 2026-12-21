@@ -31,10 +31,16 @@ vi.mock('../../src/modules/users/users.repository', () => ({
   createUser: vi.fn(),
   findUserById: vi.fn(),
   findUserCredentialsByUsername: vi.fn(),
+  findUserByEmail: vi.fn(),
+  findUserByUsername: vi.fn(),
   listUsers: vi.fn(),
   updateUser: vi.fn(),
   deleteUser: vi.fn(),
   appendUserNotification: vi.fn(),
+}));
+
+vi.mock('../../src/modules/auth/sso.verifier', () => ({
+  verifyIdToken: vi.fn(),
 }));
 
 vi.mock('../../src/modules/health/health.repository', () => ({
@@ -57,8 +63,10 @@ import {
 } from '../../src/config/redis';
 import { enqueueNotificationJob } from '../../src/jobs';
 import { pingDatabase } from '../../src/modules/health/health.repository';
+import { verifyIdToken } from '../../src/modules/auth/sso.verifier';
 import * as usersRepository from '../../src/modules/users/users.repository';
 import type { User } from '../../src/modules/users/users.types';
+import { AppError } from '../../src/utils/appError';
 
 const app = createApp();
 
@@ -107,10 +115,13 @@ beforeEach(() => {
   vi.mocked(usersRepository.createUser).mockReset();
   vi.mocked(usersRepository.findUserById).mockReset();
   vi.mocked(usersRepository.findUserCredentialsByUsername).mockReset();
+  vi.mocked(usersRepository.findUserByEmail).mockReset();
+  vi.mocked(usersRepository.findUserByUsername).mockReset();
   vi.mocked(usersRepository.listUsers).mockReset();
   vi.mocked(usersRepository.updateUser).mockReset();
   vi.mocked(usersRepository.deleteUser).mockReset();
   vi.mocked(usersRepository.appendUserNotification).mockReset();
+  vi.mocked(verifyIdToken).mockReset();
 });
 
 describe('health endpoints', () => {
@@ -320,6 +331,163 @@ describe('users HTTP flow', () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body).toEqual({ success: true, data: null });
     expect(usersRepository.deleteUser).toHaveBeenCalledWith(42);
+  });
+});
+
+describe('sso verify HTTP flow', () => {
+  it('verifies an ID token and returns a backend JWT for the matched user', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+      preferredUsername: 'alice',
+    });
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(baseUser);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(200);
+    expect(verifyIdToken).toHaveBeenCalledWith('oidc-id-token');
+    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.findUserByUsername).not.toHaveBeenCalled();
+    expect(response.body).toEqual({
+      success: true,
+      data: {
+        token: expect.any(String),
+        expiresIn: env.JWT_TTL_SECONDS,
+        user: baseUser,
+      },
+    });
+    expect(JSON.stringify(response.body)).not.toContain('password');
+
+    const decoded = jwt.verify(response.body.data.token, env.JWT_SECRET) as jwt.JwtPayload;
+    expect(decoded.sub).toBe('42');
+    expect(decoded.username).toBe('alice');
+    expect(decoded.type).toBe('Member');
+
+    expect(redis.eval).toHaveBeenCalledWith(
+      expect.any(String),
+      1,
+      expect.stringContaining('tntt:ratelimit-sso-verify:'),
+      String(env.RATE_LIMIT_WINDOW_SECONDS),
+    );
+  });
+
+  it('falls back to preferred_username when the email has no matching user', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'unknown@example.com',
+      preferredUsername: 'alice',
+    });
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
+    vi.mocked(usersRepository.findUserByUsername).mockResolvedValue(baseUser);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.data.user).toEqual(baseUser);
+    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('unknown@example.com');
+    expect(usersRepository.findUserByUsername).toHaveBeenCalledWith('alice');
+  });
+
+  it('rejects a valid SSO identity without a provisioned account with 403 USER_NOT_FOUND', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-404',
+      email: 'missing@example.com',
+      preferredUsername: 'missing',
+    });
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
+    vi.mocked(usersRepository.findUserByUsername).mockResolvedValue(null);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(403);
+    expect(response.body).toMatchObject({
+      success: false,
+      error: {
+        code: 'USER_NOT_FOUND',
+        message: 'No account is provisioned for this SSO identity',
+      },
+    });
+  });
+
+  it('rejects a missing SSO bearer token with 401 INVALID_SSO_TOKEN', async () => {
+    const response = await request(app).post('/api/v1/auth/sso/verify');
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('INVALID_SSO_TOKEN');
+    expect(verifyIdToken).not.toHaveBeenCalled();
+  });
+
+  it('maps invalid SSO tokens to 401 INVALID_SSO_TOKEN', async () => {
+    vi.mocked(verifyIdToken).mockRejectedValue(
+      AppError.unauthorized('INVALID_SSO_TOKEN', 'Invalid or expired SSO token'),
+    );
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('expired-or-forged-token'));
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('INVALID_SSO_TOKEN');
+    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it('maps SSO provider failures to 503 SSO_PROVIDER_UNAVAILABLE', async () => {
+    vi.mocked(verifyIdToken).mockRejectedValue(
+      AppError.serviceUnavailable('SSO_PROVIDER_UNAVAILABLE', 'SSO provider is unavailable'),
+    );
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe('SSO_PROVIDER_UNAVAILABLE');
+  });
+});
+
+describe('users /me HTTP flow', () => {
+  it('returns the authenticated user profile through cache-aside before /:id', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+
+    const response = await request(app).get('/api/v1/users/me').set(auth(memberToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ success: true, data: baseUser });
+    expect(getCachedJson).toHaveBeenCalledWith('tntt:user:42:profile');
+    expect(usersRepository.findUserById).toHaveBeenCalledWith(42);
+    expect(setCachedJson).toHaveBeenCalledWith(
+      'tntt:user:42:profile',
+      baseUser,
+      env.USER_CACHE_TTL_SECONDS,
+    );
+  });
+
+  it('returns a cached profile for /me without querying PostgreSQL', async () => {
+    vi.mocked(getCachedJson).mockResolvedValue(baseUser);
+
+    const response = await request(app).get('/api/v1/users/me').set(auth(memberToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ success: true, data: baseUser });
+    expect(usersRepository.findUserById).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid backend JWT for /me', async () => {
+    const missing = await request(app).get('/api/v1/users/me');
+    expect(missing.status).toBe(401);
+    expect(missing.body.error.code).toBe('AUTH_REQUIRED');
+
+    const invalid = await request(app).get('/api/v1/users/me').set(auth('not-a-real-token'));
+    expect(invalid.status).toBe(401);
+    expect(invalid.body.error.code).toBe('INVALID_TOKEN');
   });
 });
 

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import jwt from 'jsonwebtoken';
 import { isUniqueViolation } from '../../config/database';
+import { issueAccessToken } from '../auth/auth.tokens';
 import { env } from '../../config/env';
 import {
   buildCacheKey,
@@ -192,11 +192,7 @@ export async function login(input: LoginInput): Promise<LoginResult> {
   }
 
   const { passwordHash: _passwordHash, ...user } = credentials;
-  const token = jwt.sign(
-    { username: user.username, type: user.type },
-    env.JWT_SECRET,
-    { subject: String(user.id), expiresIn: env.JWT_TTL_SECONDS },
-  );
+  const token = issueAccessToken(user);
 
   return { token, expiresIn: env.JWT_TTL_SECONDS, user };
 }

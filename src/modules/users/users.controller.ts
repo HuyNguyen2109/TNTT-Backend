@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { AppError } from '../../utils/appError';
 import * as usersService from './users.service';
 import type {
   ListUsersQueryParams,
@@ -22,6 +23,14 @@ export async function list(req: Request, res: Response): Promise<void> {
   const query = req.query as unknown as ListUsersQueryParams;
   const result = await usersService.list(query);
   res.status(200).json({ success: true, data: result.items, meta: result.meta });
+}
+
+export async function getMe(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw AppError.unauthorized('AUTH_REQUIRED', 'Authentication is required');
+  }
+  const user = await usersService.getById(req.user.id);
+  res.status(200).json({ success: true, data: user });
 }
 
 export async function getById(req: Request, res: Response): Promise<void> {

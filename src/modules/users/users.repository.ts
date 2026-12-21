@@ -142,6 +142,24 @@ export async function findUserCredentialsByUsername(
   return row ? mapUserWithPassword(row) : null;
 }
 
+export async function findUserByEmail(email: string): Promise<User | null> {
+  const result = await db.query<UserRow>(
+    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+    [email],
+  );
+  const row = result.rows[0];
+  return row ? mapUserRow(row) : null;
+}
+
+export async function findUserByUsername(username: string): Promise<User | null> {
+  const result = await db.query<UserRow>(
+    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
+    [username],
+  );
+  const row = result.rows[0];
+  return row ? mapUserRow(row) : null;
+}
+
 export async function listUsers(query: ListUsersQuery): Promise<PaginatedUsers> {
   const conditions: string[] = [];
   const params: unknown[] = [];

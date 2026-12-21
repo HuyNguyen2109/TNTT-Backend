@@ -40,6 +40,8 @@ usersRouter.get(
   usersController.list,
 );
 
+usersRouter.get('/me', authenticate, readLimiter, usersController.getMe);
+
 usersRouter.get(
   '/:id',
   authenticate,

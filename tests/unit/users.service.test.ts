@@ -16,6 +16,8 @@ vi.mock('../../src/modules/users/users.repository', () => ({
   createUser: vi.fn(),
   findUserById: vi.fn(),
   findUserCredentialsByUsername: vi.fn(),
+  findUserByEmail: vi.fn(),
+  findUserByUsername: vi.fn(),
   listUsers: vi.fn(),
   updateUser: vi.fn(),
   deleteUser: vi.fn(),
