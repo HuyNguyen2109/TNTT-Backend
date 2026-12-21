@@ -26,6 +26,13 @@ export interface UserWithPassword extends User {
   passwordHash: string;
 }
 
+/**
+ * Internal record for SSO account resolution. Stripped to `User` before any API response.
+ */
+export interface SsoUserRecord extends User {
+  ssoSubject: string | null;
+}
+
 export interface CreateUserInput {
   username: string;
   password: string;

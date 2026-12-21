@@ -87,4 +87,28 @@ describe('parseEnv', () => {
     );
     stderrSpy.mockRestore();
   });
+
+  it('restricts OIDC URLs to http and https', () => {
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_ISSUER_URL: 'ftp://idp.example.test/realms/tntt' }),
+    ).toThrow(/OIDC_ISSUER_URL/);
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_JWKS_URI: 'ftp://idp.example.test/realms/tntt/certs' }),
+    ).toThrow(/OIDC_JWKS_URI/);
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_ISSUER_URL: 'file:///etc/passwd' }),
+    ).toThrow(/OIDC_ISSUER_URL/);
+
+    const parsed = parseEnv({
+      ...minimalEnv,
+      OIDC_ISSUER_URL: 'http://127.0.0.1:4010/application/o/tntt/',
+      OIDC_JWKS_URI: 'http://127.0.0.1:4010/application/o/tntt/jwks/',
+    });
+    expect(parsed.OIDC_ISSUER_URL).toBe('http://127.0.0.1:4010/application/o/tntt/');
+    expect(parsed.OIDC_JWKS_URI).toBe('http://127.0.0.1:4010/application/o/tntt/jwks/');
+
+    stderrSpy.mockRestore();
+  });
 });

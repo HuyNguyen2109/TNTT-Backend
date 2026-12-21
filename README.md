@@ -52,10 +52,31 @@ follow `<APP_NAME>:<domain>:<id>:<sub-resource>` (for example
 The BFF performs the OIDC login with the IdP and forwards the ID token as
 `Authorization: Bearer <ID token>` to `POST /api/v1/auth/sso/verify`. The
 backend verifies the token and only signs a backend JWT for an already
-provisioned user (no auto-provisioning).
+provisioned user (no auto-provisioning; there is no username fallback).
+
+Account resolution is bound to the immutable OIDC `sub`:
+
+- Returning identities are matched by `users.sso_subject = sub`, even if the
+  token's email is missing, unverified, or has changed.
+- On first login, an existing account can only be linked via a verified email
+  (`email_verified === true`). The account's `sso_subject` is bound atomically.
+- Accounts already bound to a different subject return
+  `403 SSO_IDENTITY_CONFLICT`; rebinding is never performed.
+- Unknown subjects without a matching verified email return
+  `403 USER_NOT_FOUND`.
+
+`users.sso_subject` is added by migration `0002_sso_identity.sql` and is never
+included in public `User` responses. Migration 0002 also adds unique partial
+indexes on `sso_subject` and `LOWER(email)`; clean duplicate emails before
+applying it to an existing database.
+
+`OIDC_ISSUER_URL` must match the IdP `iss` claim exactly, including any trailing
+slash. The SSO verify rate limiter (`sso-verify` scope) keys by request IP,
+which is the BFF IP behind the BFF proxy; tune `RATE_LIMIT_MAX` if the shared
+BFF bucket needs a higher limit.
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `OIDC_ISSUER_URL` | yes | Expected `iss` claim; discovery uses `<issuer>/.well-known/openid-configuration` |
+| `OIDC_ISSUER_URL` | yes | Exact expected `iss` claim (`http`/`https`); discovery uses `<issuer>/.well-known/openid-configuration` |
 | `OIDC_CLIENT_ID` | yes | Expected `aud` value |
-| `OIDC_JWKS_URI` | no | Explicit JWKS URL; skips discovery when set |
+| `OIDC_JWKS_URI` | no | Explicit `http`/`https` JWKS URL; skips discovery when set |

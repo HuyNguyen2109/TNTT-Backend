@@ -31,8 +31,9 @@ vi.mock('../../src/modules/users/users.repository', () => ({
   createUser: vi.fn(),
   findUserById: vi.fn(),
   findUserCredentialsByUsername: vi.fn(),
+  findUserBySsoSubject: vi.fn(),
   findUserByEmail: vi.fn(),
-  findUserByUsername: vi.fn(),
+  bindSsoSubject: vi.fn(),
   listUsers: vi.fn(),
   updateUser: vi.fn(),
   deleteUser: vi.fn(),
@@ -115,8 +116,9 @@ beforeEach(() => {
   vi.mocked(usersRepository.createUser).mockReset();
   vi.mocked(usersRepository.findUserById).mockReset();
   vi.mocked(usersRepository.findUserCredentialsByUsername).mockReset();
+  vi.mocked(usersRepository.findUserBySsoSubject).mockReset();
   vi.mocked(usersRepository.findUserByEmail).mockReset();
-  vi.mocked(usersRepository.findUserByUsername).mockReset();
+  vi.mocked(usersRepository.bindSsoSubject).mockReset();
   vi.mocked(usersRepository.listUsers).mockReset();
   vi.mocked(usersRepository.updateUser).mockReset();
   vi.mocked(usersRepository.deleteUser).mockReset();
@@ -335,13 +337,9 @@ describe('users HTTP flow', () => {
 });
 
 describe('sso verify HTTP flow', () => {
-  it('verifies an ID token and returns a backend JWT for the matched user', async () => {
-    vi.mocked(verifyIdToken).mockResolvedValue({
-      sub: 'subject-123',
-      email: 'alice@example.com',
-      preferredUsername: 'alice',
-    });
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(baseUser);
+  it('authenticates a bound subject and returns a backend JWT', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-123' });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(baseUser);
 
     const response = await request(app)
       .post('/api/v1/auth/sso/verify')
@@ -349,8 +347,9 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(200);
     expect(verifyIdToken).toHaveBeenCalledWith('oidc-id-token');
-    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('alice@example.com');
-    expect(usersRepository.findUserByUsername).not.toHaveBeenCalled();
+    expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
+    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
     expect(response.body).toEqual({
       success: true,
       data: {
@@ -360,6 +359,7 @@ describe('sso verify HTTP flow', () => {
       },
     });
     expect(JSON.stringify(response.body)).not.toContain('password');
+    expect(JSON.stringify(response.body)).not.toContain('ssoSubject');
 
     const decoded = jwt.verify(response.body.data.token, env.JWT_SECRET) as jwt.JwtPayload;
     expect(decoded.sub).toBe('42');
@@ -374,34 +374,98 @@ describe('sso verify HTTP flow', () => {
     );
   });
 
-  it('falls back to preferred_username when the email has no matching user', async () => {
+  it('authenticates a bound subject even when the token email changed', async () => {
     vi.mocked(verifyIdToken).mockResolvedValue({
       sub: 'subject-123',
-      email: 'unknown@example.com',
-      preferredUsername: 'alice',
+      email: 'changed@example.com',
     });
-    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByUsername).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(baseUser);
 
     const response = await request(app)
       .post('/api/v1/auth/sso/verify')
       .set(auth('oidc-id-token'));
 
     expect(response.status).toBe(200);
-    expect(response.body.success).toBe(true);
+    expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
+    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
     expect(response.body.data.user).toEqual(baseUser);
-    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('unknown@example.com');
-    expect(usersRepository.findUserByUsername).toHaveBeenCalledWith('alice');
   });
 
-  it('rejects a valid SSO identity without a provisioned account with 403 USER_NOT_FOUND', async () => {
+  it('links an unbound account by verified email on first login', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+      ...baseUser,
+      ssoSubject: null,
+    });
+    vi.mocked(usersRepository.bindSsoSubject).mockResolvedValue(baseUser);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(200);
+    expect(usersRepository.findUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(response.body.data.user).toEqual(baseUser);
+    expect(response.body.data.user).not.toHaveProperty('ssoSubject');
+    expect(response.body.data.user).not.toHaveProperty('passwordHash');
+  });
+
+  it('rejects linking an account already bound to a different subject', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'new-subject',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+      ...baseUser,
+      ssoSubject: 'existing-subject',
+    });
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('SSO_IDENTITY_CONFLICT');
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
+    expect(response.body.data).toBeUndefined();
+  });
+
+  it('maps a unique violation while binding to 403 SSO_IDENTITY_CONFLICT', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findUserByEmail).mockResolvedValue({
+      ...baseUser,
+      ssoSubject: null,
+    });
+    vi.mocked(usersRepository.bindSsoSubject).mockRejectedValue(
+      Object.assign(new Error('duplicate key value'), { code: '23505' }),
+    );
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('SSO_IDENTITY_CONFLICT');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+  });
+
+  it('rejects a verified email with no provisioned account with 403 USER_NOT_FOUND', async () => {
     vi.mocked(verifyIdToken).mockResolvedValue({
       sub: 'subject-404',
       email: 'missing@example.com',
-      preferredUsername: 'missing',
     });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
     vi.mocked(usersRepository.findUserByEmail).mockResolvedValue(null);
-    vi.mocked(usersRepository.findUserByUsername).mockResolvedValue(null);
 
     const response = await request(app)
       .post('/api/v1/auth/sso/verify')
@@ -415,6 +479,21 @@ describe('sso verify HTTP flow', () => {
         message: 'No account is provisioned for this SSO identity',
       },
     });
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown subject without verified email as USER_NOT_FOUND', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-404' });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('USER_NOT_FOUND');
+    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
   it('rejects a missing SSO bearer token with 401 INVALID_SSO_TOKEN', async () => {
@@ -436,7 +515,7 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('INVALID_SSO_TOKEN');
-    expect(usersRepository.findUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.findUserBySsoSubject).not.toHaveBeenCalled();
   });
 
   it('maps SSO provider failures to 503 SSO_PROVIDER_UNAVAILABLE', async () => {

@@ -10,6 +10,7 @@ interface SignIdTokenOptions {
   issuer?: string;
   audience?: string | string[];
   expiresAt?: string;
+  notBefore?: string;
   subject?: string | null;
   key?: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
   alg?: 'RS256' | 'HS256';
@@ -60,6 +61,9 @@ async function signIdToken(options: SignIdTokenOptions = {}): Promise<string> {
     .setIssuedAt()
     .setExpirationTime(options.expiresAt ?? '5m');
 
+  if (options.notBefore !== undefined) {
+    jwt = jwt.setNotBefore(options.notBefore);
+  }
   if (options.subject === null) {
     // Deliberately omit the sub claim.
   } else if (options.subject !== undefined) {
@@ -118,6 +122,11 @@ beforeAll(async () => {
       res.end(JSON.stringify({ error: 'provider down' }));
       return;
     }
+    if (pathname === '/jwks-duplicate') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ keys: [publicJwk, publicJwk] }));
+      return;
+    }
     if (pathname === '/jwks-slow') {
       const timer = setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -148,15 +157,15 @@ beforeEach(() => {
 describe('createOidcVerifier', () => {
   it('verifies a signed ID token through discovery and caches discovery and JWKS', async () => {
     const verify = createOidcVerifier({ issuerUrl, clientId: CLIENT_ID, timeoutMs: 500 });
-    const token = await signIdToken();
+    const token = await signIdToken({ claims: { email_verified: true } });
 
     const identity = await verify(token);
 
     expect(identity).toEqual({
       sub: 'subject-123',
       email: 'alice@example.com',
-      preferredUsername: 'alice',
     });
+    expect(identity).not.toHaveProperty('preferredUsername');
     expect(counts.discovery).toBe(1);
     expect(counts.jwks).toBe(1);
 
@@ -185,26 +194,35 @@ describe('createOidcVerifier', () => {
     expect(counts.jwks).toBe(1);
   });
 
-  it('omits empty optional email and preferred_username claims', async () => {
+  it('exposes email only when email_verified is strict boolean true', async () => {
     const verify = createOidcVerifier({ issuerUrl, clientId: CLIENT_ID, timeoutMs: 500 });
-    const token = await signIdToken({
-      claims: { email: '  ', preferred_username: '' },
-    });
 
-    const identity = await verify(token);
+    const verified = await verify(await signIdToken({ claims: { email_verified: true } }));
+    expect(verified).toEqual({ sub: 'subject-123', email: 'alice@example.com' });
 
-    expect(identity.sub).toBe('subject-123');
-    expect(identity.email).toBeUndefined();
-    expect(identity.preferredUsername).toBeUndefined();
+    const missing = await verify(await signIdToken());
+    expect(missing).toEqual({ sub: 'subject-123' });
+
+    for (const value of [false, 'true', 'false', 0, 1, null]) {
+      const identity = await verify(await signIdToken({ claims: { email_verified: value } }));
+      expect(identity).toEqual({ sub: 'subject-123' });
+      expect(identity.email).toBeUndefined();
+      expect(identity).not.toHaveProperty('preferredUsername');
+    }
+
+    const emptyEmail = await verify(
+      await signIdToken({ claims: { email: '  ', email_verified: true } }),
+    );
+    expect(emptyEmail).toEqual({ sub: 'subject-123' });
   });
 
   it.each<[string, SignIdTokenOptions]>([
     ['wrong issuer', { issuer: otherIssuerUrl }],
     ['wrong audience', { audience: 'other-client' }],
-    ['expired token', { expiresAt: '-10s' }],
+    ['expired token', { expiresAt: '-2m' }],
+    ['nbf beyond clock tolerance', { notBefore: '2m' }],
     ['missing sub', { subject: null }],
     ['empty sub', { subject: '   ' }],
-    ['email_verified false', { claims: { email_verified: false } }],
   ])('rejects a token with %s as INVALID_SSO_TOKEN', async (_label, options) => {
     const verify = createOidcVerifier({ issuerUrl, clientId: CLIENT_ID, timeoutMs: 500 });
     const token = await signIdToken(options);
@@ -213,6 +231,13 @@ describe('createOidcVerifier', () => {
       statusCode: 401,
       code: 'INVALID_SSO_TOKEN',
     });
+  });
+
+  it('accepts a token with nbf within the 30 second clock tolerance', async () => {
+    const verify = createOidcVerifier({ issuerUrl, clientId: CLIENT_ID, timeoutMs: 500 });
+    const token = await signIdToken({ notBefore: '10s' });
+
+    await expect(verify(token)).resolves.toMatchObject({ sub: 'subject-123' });
   });
 
   it('rejects a token with a bad signature as INVALID_SSO_TOKEN', async () => {
@@ -304,6 +329,20 @@ describe('createOidcVerifier', () => {
       clientId: CLIENT_ID,
       jwksUri: `${baseUrl}/jwks-slow`,
       timeoutMs: 30,
+    });
+
+    await expect(verify(await signIdToken())).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'SSO_PROVIDER_UNAVAILABLE',
+    });
+  });
+
+  it('returns SSO_PROVIDER_UNAVAILABLE when multiple JWKS keys match', async () => {
+    const verify = createOidcVerifier({
+      issuerUrl,
+      clientId: CLIENT_ID,
+      jwksUri: `${baseUrl}/jwks-duplicate`,
+      timeoutMs: 500,
     });
 
     await expect(verify(await signIdToken())).rejects.toMatchObject({

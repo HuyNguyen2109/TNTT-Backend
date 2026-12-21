@@ -16,6 +16,7 @@ const PROVIDER_ERROR_CODES = new Set<string>([
   'ERR_JWKS_INVALID',
   'ERR_JWK_INVALID',
   'ERR_JOSE_GENERIC',
+  'ERR_JWKS_MULTIPLE_MATCHING_KEYS',
 ]);
 
 export interface OidcVerifierOptions {
@@ -28,7 +29,6 @@ export interface OidcVerifierOptions {
 export interface VerifiedSsoIdentity {
   sub: string;
   email?: string;
-  preferredUsername?: string;
 }
 
 export type SsoIdTokenVerifier = (idToken: string) => Promise<VerifiedSsoIdentity>;
@@ -126,6 +126,7 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
         issuer: issuerUrl,
         audience: clientId,
         requiredClaims: ['sub', 'exp'],
+        clockTolerance: 30,
       });
       payload = result.payload;
     } catch (error) {
@@ -141,14 +142,12 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
     if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
       throw invalidSsoToken();
     }
-    if (payload.email_verified === false || payload.email_verified === 'false') {
-      throw invalidSsoToken();
-    }
 
+    const verifiedEmail =
+      payload.email_verified === true ? nonEmptyString(payload.email) : undefined;
     return {
       sub: payload.sub,
-      email: nonEmptyString(payload.email),
-      preferredUsername: nonEmptyString(payload.preferred_username),
+      ...(verifiedEmail !== undefined ? { email: verifiedEmail } : {}),
     };
   };
 }

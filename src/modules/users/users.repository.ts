@@ -4,6 +4,7 @@ import type {
   ListUsersQuery,
   NewUserRecord,
   PaginatedUsers,
+  SsoUserRecord,
   User,
   UserNotification,
   UserPatch,
@@ -28,6 +29,10 @@ interface UserRow extends QueryResultRow {
   notifications: unknown;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+interface SsoUserRow extends UserRow {
+  sso_subject: string | null;
 }
 
 const USER_SELECT_COLUMNS = `
@@ -94,6 +99,10 @@ function mapUserWithPassword(row: UserRow): UserWithPassword {
   return { ...mapUserRow(row), passwordHash: row.password_hash };
 }
 
+function mapSsoUserRecord(row: SsoUserRow): SsoUserRecord {
+  return { ...mapUserRow(row), ssoSubject: row.sso_subject };
+}
+
 export async function createUser(record: NewUserRecord): Promise<User> {
   const result = await db.query<UserRow>(
     `INSERT INTO users (
@@ -142,19 +151,34 @@ export async function findUserCredentialsByUsername(
   return row ? mapUserWithPassword(row) : null;
 }
 
-export async function findUserByEmail(email: string): Promise<User | null> {
+export async function findUserBySsoSubject(subject: string): Promise<User | null> {
   const result = await db.query<UserRow>(
-    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
-    [email],
+    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE sso_subject = $1 LIMIT 1`,
+    [subject],
   );
   const row = result.rows[0];
   return row ? mapUserRow(row) : null;
 }
 
-export async function findUserByUsername(username: string): Promise<User | null> {
+export async function findUserByEmail(email: string): Promise<SsoUserRecord | null> {
+  const result = await db.query<SsoUserRow>(
+    `SELECT ${USER_SELECT_COLUMNS.trim()}, sso_subject
+     FROM users
+     WHERE LOWER(email) = LOWER($1)
+     LIMIT 1`,
+    [email],
+  );
+  const row = result.rows[0];
+  return row ? mapSsoUserRecord(row) : null;
+}
+
+export async function bindSsoSubject(userId: number, subject: string): Promise<User | null> {
   const result = await db.query<UserRow>(
-    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
-    [username],
+    `UPDATE users
+     SET sso_subject = $1, updated_at = now()
+     WHERE id = $2 AND (sso_subject IS NULL OR sso_subject = $1)
+     RETURNING ${USER_SELECT_COLUMNS}`,
+    [subject, userId],
   );
   const row = result.rows[0];
   return row ? mapUserRow(row) : null;

@@ -1,6 +1,14 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+const httpUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    (value) => /^https?:\/\//i.test(value),
+    'Must be an http or https URL',
+  );
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -17,11 +25,11 @@ export const envSchema = z.object({
   CORS_ORIGIN: z.string().trim().min(1).default('*'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters long'),
   JWT_TTL_SECONDS: z.coerce.number().int().min(60).default(3600),
-  OIDC_ISSUER_URL: z.string().url(),
+  OIDC_ISSUER_URL: httpUrlSchema,
   OIDC_CLIENT_ID: z.string().trim().min(1, 'OIDC_CLIENT_ID is required'),
   OIDC_JWKS_URI: z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-    z.string().url().optional(),
+    httpUrlSchema.optional(),
   ),
   USER_CACHE_TTL_SECONDS: z.coerce.number().int().min(1).default(300),
   RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
