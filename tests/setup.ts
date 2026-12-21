@@ -1,0 +1,12 @@
+process.env.NODE_ENV = 'test';
+process.env.PORT = '3000';
+process.env.LOG_LEVEL = 'silent';
+process.env.APP_NAME = 'tntt';
+process.env.DATABASE_URL = 'postgresql://tntt:tntt_password@localhost:5432/tntt_test';
+process.env.REDIS_URL = 'redis://localhost:6379/15';
+process.env.JWT_SECRET = 'test-jwt-secret-that-is-at-least-32-characters-long';
+process.env.JWT_TTL_SECONDS = '3600';
+process.env.USER_CACHE_TTL_SECONDS = '300';
+process.env.RATE_LIMIT_WINDOW_SECONDS = '60';
+process.env.RATE_LIMIT_MAX = '100';
+process.env.SHUTDOWN_TIMEOUT_MS = '10000';
