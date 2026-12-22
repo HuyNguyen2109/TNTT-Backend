@@ -23,8 +23,11 @@ needed by clients — do **not** configure `sslcert`/`sslkey` (the server
 certificate/private key are server-side only).
 
 Fetch/copy the CA from the PgBouncer cert mount on talos-cloud-01 into
-`certs/pgbouncer-ca.crt` (the leaf `certs/pgbouncer-server.crt` is kept for
-reference), then use `sslmode=verify-full` with `sslrootcert`:
+`certs/pgbouncer-ca.crt` (the leaf `certs/pgbouncer-server.crt` is optional
+reference only), then use `sslmode=verify-full` with `sslrootcert`. All
+certificate and key files (`*.crt`, `*.cer`, `*.der`, `*.pem`, `*.key`,
+`*.p12`, `*.pfx`, `*.jks`, `certs/`) are treated as sensitive, are listed in
+`.gitignore`, and must never be committed or pushed:
 
 ```dotenv
 DATABASE_URL=postgresql://tntt:<password>@140.245.100.82:5432/tntt?sslmode=verify-full&sslrootcert=/root/workspace/TNTT-Backend/certs/pgbouncer-ca.crt

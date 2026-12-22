@@ -5,5 +5,14 @@ coverage
 .env
 .env.*
 !.env.example
-certs/*.key
-certs/*.pem
+
+# Certificates and private keys are sensitive — never commit them
+*.crt
+*.cer
+*.der
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+certs/
