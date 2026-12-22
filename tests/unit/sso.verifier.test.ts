@@ -104,6 +104,11 @@ beforeAll(async () => {
       res.end(JSON.stringify({ error: 'not found' }));
       return;
     }
+    if (pathname === '/mismatch-issuer/.well-known/openid-configuration') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ issuer: `${baseUrl}/another-issuer`, jwks_uri: `${baseUrl}/jwks` }));
+      return;
+    }
     if (pathname.endsWith('/.well-known/openid-configuration')) {
       counts.discovery += 1;
       const issuer = `${baseUrl}${pathname.slice(0, -'/.well-known/openid-configuration'.length)}`;
@@ -172,6 +177,32 @@ describe('createOidcVerifier', () => {
     await expect(verify(token)).resolves.toEqual(identity);
     expect(counts.discovery).toBe(1);
     expect(counts.jwks).toBe(1);
+  });
+
+  it('uses the discovered issuer for iss validation when the configured issuer has a trailing slash', async () => {
+    const verify = createOidcVerifier({
+      issuerUrl: `${issuerUrl}/`,
+      clientId: CLIENT_ID,
+      timeoutMs: 500,
+    });
+    const token = await signIdToken({ issuer: issuerUrl });
+
+    await expect(verify(token)).resolves.toMatchObject({ sub: 'subject-123' });
+  });
+
+  it('returns SSO_PROVIDER_UNAVAILABLE when discovery issuer does not match configuration', async () => {
+    const verify = createOidcVerifier({
+      issuerUrl: `${baseUrl}/mismatch-issuer`,
+      clientId: CLIENT_ID,
+      timeoutMs: 500,
+    });
+
+    await expect(
+      verify(await signIdToken({ issuer: `${baseUrl}/mismatch-issuer` })),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'SSO_PROVIDER_UNAVAILABLE',
+    });
   });
 
   it('accepts an audience array containing the configured client id', async () => {

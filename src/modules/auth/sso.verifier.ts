@@ -49,15 +49,25 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+interface OidcProviderMetadata {
+  issuer: string;
+  jwksUri: URL;
+}
+
+interface ResolvedJwks {
+  jwks: RemoteJWKSet;
+  issuer: string;
+}
+
 export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVerifier {
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   const issuerUrl = options.issuerUrl;
   const clientId = options.clientId;
 
-  let discoveryPromise: Promise<URL> | null = null;
-  let jwksPromise: Promise<RemoteJWKSet> | null = null;
+  let discoveryPromise: Promise<OidcProviderMetadata> | null = null;
+  let jwksPromise: Promise<ResolvedJwks> | null = null;
 
-  async function discoverJwksUri(): Promise<URL> {
+  async function discoverProviderMetadata(): Promise<OidcProviderMetadata> {
     const issuerWithTrailingSlash = issuerUrl.endsWith('/') ? issuerUrl : `${issuerUrl}/`;
     const discoveryUrl = new URL('.well-known/openid-configuration', issuerWithTrailingSlash);
     try {
@@ -70,39 +80,63 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
         throw new Error(`OIDC discovery returned HTTP ${response.status}`);
       }
       const document: unknown = await response.json();
-      const jwksUri =
-        typeof document === 'object' && document !== null
-          ? (document as { jwks_uri?: unknown }).jwks_uri
-          : undefined;
-      if (typeof jwksUri !== 'string') {
+      if (typeof document !== 'object' || document === null) {
+        throw new Error('OIDC discovery document is not a JSON object');
+      }
+      const raw = document as { issuer?: unknown; jwks_uri?: unknown };
+      const discoveredIssuer = nonEmptyString(raw.issuer);
+      if (!discoveredIssuer) {
+        throw new Error('OIDC discovery document is missing issuer');
+      }
+      const parsedIssuer = new URL(discoveredIssuer);
+      if (parsedIssuer.protocol !== 'https:' && parsedIssuer.protocol !== 'http:') {
+        throw new Error('OIDC discovery issuer must use http or https');
+      }
+      const normalizeIssuer = (value: string): string => value.replace(/\/+$/, '');
+      if (normalizeIssuer(discoveredIssuer) !== normalizeIssuer(issuerUrl)) {
+        throw new Error('OIDC discovery issuer does not match OIDC_ISSUER_URL');
+      }
+
+      const jwksUri = nonEmptyString(raw.jwks_uri);
+      if (!jwksUri) {
         throw new Error('OIDC discovery document is missing jwks_uri');
       }
       const parsed = new URL(jwksUri);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
         throw new Error('OIDC discovery jwks_uri must use http or https');
       }
-      return parsed;
+      return { issuer: discoveredIssuer, jwksUri: parsed };
     } catch (error) {
       throw providerUnavailable(error);
     }
   }
 
-  async function getJwks(): Promise<RemoteJWKSet> {
+  async function getJwks(): Promise<ResolvedJwks> {
     if (!jwksPromise) {
       jwksPromise = (async () => {
         let jwksUri: URL;
+        let expectedIssuer: string;
         if (options.jwksUri) {
           jwksUri = new URL(options.jwksUri);
+          expectedIssuer = issuerUrl;
         } else {
           if (!discoveryPromise) {
-            discoveryPromise = discoverJwksUri().catch((error: unknown) => {
+            discoveryPromise = discoverProviderMetadata().catch((error: unknown) => {
               discoveryPromise = null;
               throw error;
             });
           }
-          jwksUri = await discoveryPromise;
+          const metadata = await discoveryPromise;
+          jwksUri = metadata.jwksUri;
+          // Use the exact issuer from discovery for `iss` validation. Some
+          // providers (e.g. Zitadel) publish a slash-less issuer while the
+          // configured discovery base may include a trailing slash.
+          expectedIssuer = metadata.issuer;
         }
-        return createRemoteJWKSet(jwksUri, { timeoutDuration: timeoutMs });
+        return {
+          jwks: createRemoteJWKSet(jwksUri, { timeoutDuration: timeoutMs }),
+          issuer: expectedIssuer,
+        };
       })().catch((error: unknown) => {
         jwksPromise = null;
         throw error;
@@ -112,18 +146,18 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
   }
 
   return async (idToken: string): Promise<VerifiedSsoIdentity> => {
-    let jwks: RemoteJWKSet;
+    let resolved: ResolvedJwks;
     try {
-      jwks = await getJwks();
+      resolved = await getJwks();
     } catch (error) {
       throw error instanceof AppError ? error : providerUnavailable(error);
     }
 
     let payload: JWTPayload;
     try {
-      const result = await jwtVerify(idToken, jwks, {
+      const result = await jwtVerify(idToken, resolved.jwks, {
         algorithms: ALLOWED_ID_TOKEN_ALGORITHMS,
-        issuer: issuerUrl,
+        issuer: resolved.issuer,
         audience: clientId,
         requiredClaims: ['sub', 'exp'],
         clockTolerance: 30,

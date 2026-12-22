@@ -109,13 +109,19 @@ and are never auto-bound.
 `users.sso_subject` values (or migrating them to the new issuer's subjects),
 because old bindings are not valid for the new issuer.
 
-`OIDC_ISSUER_URL` must match the IdP `iss` claim exactly, including any trailing
-slash. The SSO verify rate limiter (`sso-verify` scope) keys by request IP,
-which is the BFF IP behind the BFF proxy; tune `RATE_LIMIT_MAX` if the shared
-BFF bucket needs a higher limit.
+`OIDC_ISSUER_URL` is the discovery base (`<issuer>/.well-known/openid-configuration`,
+`http`/`https`). With discovery enabled (the default), the issuer returned by
+the discovery document is authoritative and used for exact `iss` validation;
+a trailing slash difference between the configured URL and the discovered
+issuer is tolerated (for example Zitadel publishes `https://idp.example.com`
+while a config may use `https://idp.example.com/`). If `OIDC_JWKS_URI` is set,
+discovery is skipped and `OIDC_ISSUER_URL` must match the token `iss` exactly.
+The SSO verify rate limiter (`sso-verify` scope) keys by request IP, which is
+the BFF IP behind the BFF proxy; tune `RATE_LIMIT_MAX` if the shared BFF bucket
+needs a higher limit.
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `OIDC_ISSUER_URL` | yes | Exact expected `iss` claim (`http`/`https`); discovery uses `<issuer>/.well-known/openid-configuration` |
+| `OIDC_ISSUER_URL` | yes | Discovery base / expected issuer (`http`/`https`); discovery uses `<issuer>/.well-known/openid-configuration` and its `issuer` is used for `iss` validation |
 | `OIDC_CLIENT_ID` | yes | Expected `aud` value |
-| `OIDC_JWKS_URI` | no | Explicit `http`/`https` JWKS URL; skips discovery when set |
+| `OIDC_JWKS_URI` | no | Explicit `http`/`https` JWKS URL; skips discovery when set (then `OIDC_ISSUER_URL` is the exact expected `iss`) |
