@@ -33,6 +33,11 @@ export interface VerifiedSsoIdentity {
 
 export type SsoIdTokenVerifier = (idToken: string) => Promise<VerifiedSsoIdentity>;
 
+export interface OidcProviderClient {
+  verifyIdToken: SsoIdTokenVerifier;
+  fetchUserInfo(accessToken: string, expectedSub: string): Promise<VerifiedSsoIdentity>;
+}
+
 function invalidSsoToken(): AppError {
   return AppError.unauthorized('INVALID_SSO_TOKEN', 'Invalid or expired SSO token');
 }
@@ -49,9 +54,18 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function parseHttpUrl(value: string, label: string): URL {
+  const parsed = new URL(value);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`OIDC discovery ${label} must use http or https`);
+  }
+  return parsed;
+}
+
 interface OidcProviderMetadata {
   issuer: string;
   jwksUri: URL;
+  userinfoEndpoint?: URL;
 }
 
 interface ResolvedJwks {
@@ -59,7 +73,7 @@ interface ResolvedJwks {
   issuer: string;
 }
 
-export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVerifier {
+export function createOidcProviderClient(options: OidcVerifierOptions): OidcProviderClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   const issuerUrl = options.issuerUrl;
   const clientId = options.clientId;
@@ -83,15 +97,16 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
       if (typeof document !== 'object' || document === null) {
         throw new Error('OIDC discovery document is not a JSON object');
       }
-      const raw = document as { issuer?: unknown; jwks_uri?: unknown };
+      const raw = document as {
+        issuer?: unknown;
+        jwks_uri?: unknown;
+        userinfo_endpoint?: unknown;
+      };
       const discoveredIssuer = nonEmptyString(raw.issuer);
       if (!discoveredIssuer) {
         throw new Error('OIDC discovery document is missing issuer');
       }
-      const parsedIssuer = new URL(discoveredIssuer);
-      if (parsedIssuer.protocol !== 'https:' && parsedIssuer.protocol !== 'http:') {
-        throw new Error('OIDC discovery issuer must use http or https');
-      }
+      parseHttpUrl(discoveredIssuer, 'issuer');
       const normalizeIssuer = (value: string): string => value.replace(/\/+$/, '');
       if (normalizeIssuer(discoveredIssuer) !== normalizeIssuer(issuerUrl)) {
         throw new Error('OIDC discovery issuer does not match OIDC_ISSUER_URL');
@@ -101,14 +116,35 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
       if (!jwksUri) {
         throw new Error('OIDC discovery document is missing jwks_uri');
       }
-      const parsed = new URL(jwksUri);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        throw new Error('OIDC discovery jwks_uri must use http or https');
+      const parsedJwksUri = parseHttpUrl(jwksUri, 'jwks_uri');
+
+      let userinfoEndpoint: URL | undefined;
+      if (raw.userinfo_endpoint !== undefined) {
+        const userinfo = nonEmptyString(raw.userinfo_endpoint);
+        if (!userinfo) {
+          throw new Error('OIDC discovery userinfo_endpoint must be a non-empty URL');
+        }
+        userinfoEndpoint = parseHttpUrl(userinfo, 'userinfo_endpoint');
       }
-      return { issuer: discoveredIssuer, jwksUri: parsed };
+
+      return {
+        issuer: discoveredIssuer,
+        jwksUri: parsedJwksUri,
+        ...(userinfoEndpoint !== undefined ? { userinfoEndpoint } : {}),
+      };
     } catch (error) {
       throw providerUnavailable(error);
     }
+  }
+
+  async function getMetadata(): Promise<OidcProviderMetadata> {
+    if (!discoveryPromise) {
+      discoveryPromise = discoverProviderMetadata().catch((error: unknown) => {
+        discoveryPromise = null;
+        throw error;
+      });
+    }
+    return discoveryPromise;
   }
 
   async function getJwks(): Promise<ResolvedJwks> {
@@ -120,13 +156,7 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
           jwksUri = new URL(options.jwksUri);
           expectedIssuer = issuerUrl;
         } else {
-          if (!discoveryPromise) {
-            discoveryPromise = discoverProviderMetadata().catch((error: unknown) => {
-              discoveryPromise = null;
-              throw error;
-            });
-          }
-          const metadata = await discoveryPromise;
+          const metadata = await getMetadata();
           jwksUri = metadata.jwksUri;
           // Use the exact issuer from discovery for `iss` validation. Some
           // providers (e.g. Zitadel) publish a slash-less issuer while the
@@ -145,7 +175,7 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
     return jwksPromise;
   }
 
-  return async (idToken: string): Promise<VerifiedSsoIdentity> => {
+  const verifyIdToken: SsoIdTokenVerifier = async (idToken) => {
     let resolved: ResolvedJwks;
     try {
       resolved = await getJwks();
@@ -184,10 +214,79 @@ export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVeri
       ...(verifiedEmail !== undefined ? { email: verifiedEmail } : {}),
     };
   };
+
+  async function fetchUserInfo(
+    accessToken: string,
+    expectedSub: string,
+  ): Promise<VerifiedSsoIdentity> {
+    const token = nonEmptyString(accessToken);
+    if (!token || !expectedSub.trim()) {
+      throw invalidSsoToken();
+    }
+
+    let metadata: OidcProviderMetadata;
+    try {
+      metadata = await getMetadata();
+    } catch (error) {
+      throw error instanceof AppError ? error : providerUnavailable(error);
+    }
+    if (!metadata.userinfoEndpoint) {
+      throw providerUnavailable(new Error('OIDC discovery document is missing userinfo_endpoint'));
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(metadata.userinfoEndpoint, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw providerUnavailable(error);
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw invalidSsoToken();
+    }
+    if (!response.ok) {
+      throw providerUnavailable(new Error(`OIDC userinfo returned HTTP ${response.status}`));
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch (error) {
+      throw providerUnavailable(error);
+    }
+    if (typeof document !== 'object' || document === null) {
+      throw providerUnavailable(new Error('OIDC userinfo response is not a JSON object'));
+    }
+    const claims = document as { sub?: unknown; email?: unknown; email_verified?: unknown };
+    if (typeof claims.sub !== 'string' || claims.sub !== expectedSub) {
+      throw invalidSsoToken();
+    }
+    const verifiedEmail =
+      claims.email_verified === true ? nonEmptyString(claims.email) : undefined;
+    return {
+      sub: expectedSub,
+      ...(verifiedEmail !== undefined ? { email: verifiedEmail } : {}),
+    };
+  }
+
+  return { verifyIdToken, fetchUserInfo };
 }
 
-export const verifyIdToken: SsoIdTokenVerifier = createOidcVerifier({
+export function createOidcVerifier(options: OidcVerifierOptions): SsoIdTokenVerifier {
+  return createOidcProviderClient(options).verifyIdToken;
+}
+
+const defaultOidcClient = createOidcProviderClient({
   issuerUrl: env.OIDC_ISSUER_URL,
   clientId: env.OIDC_CLIENT_ID,
   jwksUri: env.OIDC_JWKS_URI,
 });
+
+export const verifyIdToken: SsoIdTokenVerifier = defaultOidcClient.verifyIdToken;
+export const fetchUserInfo = defaultOidcClient.fetchUserInfo;

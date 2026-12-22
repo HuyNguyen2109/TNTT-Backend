@@ -4,7 +4,7 @@ import { AppError } from '../../utils/appError';
 import * as usersRepository from '../users/users.repository';
 import type { LoginResult, SsoUserRecord, User } from '../users/users.types';
 import { issueAccessToken } from './auth.tokens';
-import { verifyIdToken } from './sso.verifier';
+import { fetchUserInfo, verifyIdToken } from './sso.verifier';
 
 function userNotFound(): AppError {
   return AppError.forbidden(
@@ -25,33 +25,47 @@ function toPublicUser(record: SsoUserRecord): User {
   return user;
 }
 
-export async function verifySsoToken(idToken: string): Promise<LoginResult> {
+export async function verifySsoToken(
+  idToken: string,
+  accessToken?: string,
+): Promise<LoginResult> {
   const identity = await verifyIdToken(idToken);
 
   let user = await usersRepository.findUserBySsoSubject(identity.sub);
 
-  if (!user && identity.email) {
-    const matched = await usersRepository.findSsoLinkableUserByEmail(identity.email);
-    if (!matched) {
-      throw userNotFound();
+  if (!user) {
+    let verifiedEmail = identity.email;
+    if (!verifiedEmail && accessToken) {
+      // Providers such as Zitadel omit profile/email claims from the ID token
+      // when "User Info inside ID Token" is disabled. Fetch them from the
+      // discovered userinfo endpoint and require the returned subject to match.
+      const profile = await fetchUserInfo(accessToken, identity.sub);
+      verifiedEmail = profile.email;
     }
-    if (matched.ssoSubject !== null && matched.ssoSubject !== identity.sub) {
-      throw ssoIdentityConflict();
-    }
-    if (matched.ssoSubject === identity.sub) {
-      user = toPublicUser(matched);
-    } else {
-      try {
-        const bound = await usersRepository.bindSsoSubject(matched.id, identity.sub);
-        if (!bound) {
-          throw ssoIdentityConflict();
+
+    if (verifiedEmail) {
+      const matched = await usersRepository.findSsoLinkableUserByEmail(verifiedEmail);
+      if (!matched) {
+        throw userNotFound();
+      }
+      if (matched.ssoSubject !== null && matched.ssoSubject !== identity.sub) {
+        throw ssoIdentityConflict();
+      }
+      if (matched.ssoSubject === identity.sub) {
+        user = toPublicUser(matched);
+      } else {
+        try {
+          const bound = await usersRepository.bindSsoSubject(matched.id, identity.sub);
+          if (!bound) {
+            throw ssoIdentityConflict();
+          }
+          user = bound;
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            throw ssoIdentityConflict();
+          }
+          throw error;
         }
-        user = bound;
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          throw ssoIdentityConflict();
-        }
-        throw error;
       }
     }
   }

@@ -9,6 +9,7 @@ export async function verifySso(req: Request, res: Response): Promise<void> {
     throw AppError.unauthorized('INVALID_SSO_TOKEN', 'Missing or invalid SSO token');
   }
 
-  const result = await authService.verifySsoToken(idToken);
+  const accessToken = req.get('x-oidc-access-token')?.trim() || undefined;
+  const result = await authService.verifySsoToken(idToken, accessToken);
   res.status(200).json({ success: true, data: result });
 }

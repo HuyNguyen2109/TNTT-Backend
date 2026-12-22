@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/modules/auth/sso.verifier', () => ({
   verifyIdToken: vi.fn(),
+  fetchUserInfo: vi.fn(),
 }));
 
 vi.mock('../../src/modules/users/users.repository', () => ({
@@ -13,7 +14,7 @@ vi.mock('../../src/modules/users/users.repository', () => ({
 
 import { env } from '../../src/config/env';
 import * as authService from '../../src/modules/auth/auth.service';
-import { verifyIdToken } from '../../src/modules/auth/sso.verifier';
+import { fetchUserInfo, verifyIdToken } from '../../src/modules/auth/sso.verifier';
 import * as usersRepository from '../../src/modules/users/users.repository';
 import type { SsoUserRecord, User } from '../../src/modules/users/users.types';
 import { AppError } from '../../src/utils/appError';
@@ -41,6 +42,7 @@ const unboundSsoRecord: SsoUserRecord = { ...baseUser, ssoSubject: null };
 
 beforeEach(() => {
   vi.mocked(verifyIdToken).mockReset();
+  vi.mocked(fetchUserInfo).mockReset();
   vi.mocked(usersRepository.findUserBySsoSubject).mockReset();
   vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockReset();
   vi.mocked(usersRepository.bindSsoSubject).mockReset();
@@ -55,6 +57,7 @@ describe('authService.verifySsoToken', () => {
 
     expect(verifyIdToken).toHaveBeenCalledWith('oidc-id-token');
     expect(usersRepository.findUserBySsoSubject).toHaveBeenCalledWith('subject-123');
+    expect(fetchUserInfo).not.toHaveBeenCalled();
     expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
     expect(result.user).toEqual(baseUser);
@@ -103,6 +106,55 @@ describe('authService.verifySsoToken', () => {
 
     const decoded = jwt.verify(result.token, env.JWT_SECRET) as jwt.JwtPayload;
     expect(decoded.sub).toBe('42');
+  });
+
+  it('uses userinfo endpoint with the access token when ID token has no verified email', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-123' });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(fetchUserInfo).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(unboundSsoRecord);
+    vi.mocked(usersRepository.bindSsoSubject).mockResolvedValue(baseUser);
+
+    const result = await authService.verifySsoToken('oidc-id-token', 'oidc-access-token');
+
+    expect(fetchUserInfo).toHaveBeenCalledWith('oidc-access-token', 'subject-123');
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(result.user).toEqual(baseUser);
+  });
+
+  it('does not call userinfo when the ID token already has a verified email', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue(unboundSsoRecord);
+    vi.mocked(usersRepository.bindSsoSubject).mockResolvedValue(baseUser);
+
+    await authService.verifySsoToken('oidc-id-token', 'oidc-access-token');
+
+    expect(fetchUserInfo).not.toHaveBeenCalled();
+  });
+
+  it('propagates userinfo failures without querying linkable accounts', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-123' });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(fetchUserInfo).mockRejectedValue(
+      AppError.serviceUnavailable('SSO_PROVIDER_UNAVAILABLE', 'SSO provider is unavailable'),
+    );
+
+    await expect(
+      authService.verifySsoToken('oidc-id-token', 'oidc-access-token'),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'SSO_PROVIDER_UNAVAILABLE',
+    });
+    expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
+    expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });
 
   it('rejects an ineligible local account (sso_link_verified=false) with USER_NOT_FOUND', async () => {
@@ -184,6 +236,7 @@ describe('authService.verifySsoToken', () => {
       code: 'USER_NOT_FOUND',
       message: 'No account is provisioned for this SSO identity',
     });
+    expect(fetchUserInfo).not.toHaveBeenCalled();
     expect(usersRepository.findSsoLinkableUserByEmail).not.toHaveBeenCalled();
     expect(usersRepository.bindSsoSubject).not.toHaveBeenCalled();
   });

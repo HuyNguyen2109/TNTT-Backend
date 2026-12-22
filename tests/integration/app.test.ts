@@ -54,6 +54,7 @@ vi.mock('../../src/modules/users/users.repository', () => ({
 
 vi.mock('../../src/modules/auth/sso.verifier', () => ({
   verifyIdToken: vi.fn(),
+  fetchUserInfo: vi.fn(),
 }));
 
 vi.mock('../../src/modules/health/health.repository', () => ({
@@ -76,7 +77,7 @@ import {
 } from '../../src/config/redis';
 import { enqueueNotificationJob } from '../../src/jobs';
 import { pingDatabase } from '../../src/modules/health/health.repository';
-import { verifyIdToken } from '../../src/modules/auth/sso.verifier';
+import { fetchUserInfo, verifyIdToken } from '../../src/modules/auth/sso.verifier';
 import * as usersRepository from '../../src/modules/users/users.repository';
 import type { User } from '../../src/modules/users/users.types';
 import { AppError } from '../../src/utils/appError';
@@ -136,6 +137,7 @@ beforeEach(() => {
   vi.mocked(usersRepository.deleteUser).mockReset();
   vi.mocked(usersRepository.appendUserNotification).mockReset();
   vi.mocked(verifyIdToken).mockReset();
+  vi.mocked(fetchUserInfo).mockReset();
 });
 
 describe('health endpoints', () => {
@@ -470,6 +472,32 @@ describe('sso verify HTTP flow', () => {
       expect.stringContaining('tntt:ratelimit-sso-verify:'),
       String(env.RATE_LIMIT_WINDOW_SECONDS),
     );
+  });
+
+  it('links an unbound account using userinfo when the ID token has no verified email', async () => {
+    vi.mocked(verifyIdToken).mockResolvedValue({ sub: 'subject-123' });
+    vi.mocked(usersRepository.findUserBySsoSubject).mockResolvedValue(null);
+    vi.mocked(fetchUserInfo).mockResolvedValue({
+      sub: 'subject-123',
+      email: 'alice@example.com',
+    });
+    vi.mocked(usersRepository.findSsoLinkableUserByEmail).mockResolvedValue({
+      ...baseUser,
+      ssoSubject: null,
+    });
+    vi.mocked(usersRepository.bindSsoSubject).mockResolvedValue(baseUser);
+
+    const response = await request(app)
+      .post('/api/v1/auth/sso/verify')
+      .set(auth('oidc-id-token'))
+      .set('X-OIDC-Access-Token', 'oidc-access-token');
+
+    expect(response.status).toBe(200);
+    expect(fetchUserInfo).toHaveBeenCalledWith('oidc-access-token', 'subject-123');
+    expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(response.body.data.user).toEqual(baseUser);
+    expect(JSON.stringify(response.body)).not.toContain('password');
   });
 
   it('authenticates a bound subject even when the token email changed', async () => {

@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createOidcVerifier } from '../../src/modules/auth/sso.verifier';
+import { createOidcProviderClient, createOidcVerifier } from '../../src/modules/auth/sso.verifier';
 
 const CLIENT_ID = 'tntt-web-app';
 
@@ -113,13 +113,69 @@ beforeAll(async () => {
       counts.discovery += 1;
       const issuer = `${baseUrl}${pathname.slice(0, -'/.well-known/openid-configuration'.length)}`;
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ issuer, jwks_uri: `${baseUrl}/jwks` }));
+      res.end(
+        JSON.stringify({
+          issuer,
+          jwks_uri: `${baseUrl}/jwks`,
+          userinfo_endpoint: `${baseUrl}/userinfo`,
+        }),
+      );
       return;
     }
     if (pathname === '/jwks') {
       counts.jwks += 1;
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ keys: [publicJwk] }));
+      return;
+    }
+    if (pathname === '/userinfo') {
+      const authorization = req.headers.authorization ?? '';
+      const token = authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : '';
+      if (token === 'denied-access') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_token' }));
+        return;
+      }
+      if (token === 'broken-access') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unavailable' }));
+        return;
+      }
+      if (token === 'good-access') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            sub: 'subject-123',
+            email: 'info@example.com',
+            email_verified: true,
+          }),
+        );
+        return;
+      }
+      if (token === 'unverified-access') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            sub: 'subject-123',
+            email: 'info@example.com',
+            email_verified: false,
+          }),
+        );
+        return;
+      }
+      if (token === 'other-subject-access') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            sub: 'other-subject',
+            email: 'info@example.com',
+            email_verified: true,
+          }),
+        );
+        return;
+      }
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'invalid_token' }));
       return;
     }
     if (pathname === '/jwks-500') {
@@ -177,6 +233,38 @@ describe('createOidcVerifier', () => {
     await expect(verify(token)).resolves.toEqual(identity);
     expect(counts.discovery).toBe(1);
     expect(counts.jwks).toBe(1);
+  });
+
+  it('fetches userinfo with the access token and requires a matching sub and verified email', async () => {
+    const client = createOidcProviderClient({
+      issuerUrl,
+      clientId: CLIENT_ID,
+      timeoutMs: 500,
+    });
+
+    await expect(client.fetchUserInfo('good-access', 'subject-123')).resolves.toEqual({
+      sub: 'subject-123',
+      email: 'info@example.com',
+    });
+    await expect(client.fetchUserInfo('unverified-access', 'subject-123')).resolves.toEqual({
+      sub: 'subject-123',
+    });
+    await expect(client.fetchUserInfo('other-subject-access', 'subject-123')).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'INVALID_SSO_TOKEN',
+    });
+    await expect(client.fetchUserInfo('denied-access', 'subject-123')).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'INVALID_SSO_TOKEN',
+    });
+    await expect(client.fetchUserInfo('broken-access', 'subject-123')).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'SSO_PROVIDER_UNAVAILABLE',
+    });
+    await expect(client.fetchUserInfo('   ', 'subject-123')).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'INVALID_SSO_TOKEN',
+    });
   });
 
   it('uses the discovered issuer for iss validation when the configured issuer has a trailing slash', async () => {

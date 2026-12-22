@@ -71,9 +71,16 @@ follow `<APP_NAME>:<domain>:<id>:<sub-resource>` (for example
 ## SSO / OIDC
 
 The BFF performs the OIDC login with the IdP and forwards the ID token as
-`Authorization: Bearer <ID token>` to `POST /api/v1/auth/sso/verify`. The
-backend verifies the token and only signs a backend JWT for an already
-provisioned user (no auto-provisioning; there is no username fallback).
+`Authorization: Bearer <ID token>` to `POST /api/v1/auth/sso/verify`, plus the
+OAuth access token in the optional `X-OIDC-Access-Token` header. The backend
+verifies the ID token and only signs a backend JWT for an already provisioned
+user (no auto-provisioning; there is no username fallback).
+
+When the ID token carries no verified `email` claim (Zitadel's default when
+"User Info inside ID Token" is disabled), the backend calls the discovered
+`userinfo_endpoint` with the access token, requires the returned `sub` to
+equal the ID token `sub` and `email_verified === true`, then resolves/link the
+account by that email. The BFF never stores the access token in its session.
 
 Account resolution is bound to the immutable OIDC `sub`:
 
