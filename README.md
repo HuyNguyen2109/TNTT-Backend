@@ -14,6 +14,27 @@ npm run migrate               # versioned SQL migrations (idempotent)
 npm run dev                   # tsx watch src/server.ts
 ```
 
+### Shared database on talos-cloud-01 (PgBouncer TLS)
+
+The shared database is published through `pgbouncer-public` at
+`140.245.100.82:5432`, which requires TLS 1.3 with a verified server
+certificate (`client_tls_sslmode = require`). Only the public CA certificate is
+needed by clients — do **not** configure `sslcert`/`sslkey` (the server
+certificate/private key are server-side only).
+
+Fetch/copy the CA from the PgBouncer cert mount on talos-cloud-01 into
+`certs/pgbouncer-ca.crt` (the leaf `certs/pgbouncer-server.crt` is kept for
+reference), then use `sslmode=verify-full` with `sslrootcert`:
+
+```dotenv
+DATABASE_URL=postgresql://tntt:<password>@140.245.100.82:5432/tntt?sslmode=verify-full&sslrootcert=/root/workspace/TNTT-Backend/certs/pgbouncer-ca.crt
+```
+
+`pg` reads `sslrootcert` and verifies the `pgbouncer` certificate against the
+`PgBouncer Root CA` plus the `140.245.100.82` IP SAN. A new role must also have
+its SCRAM verifier added to PgBouncer's `userlist.txt` and PgBouncer reloaded
+(`SIGHUP`).
+
 Build and run:
 
 ```bash
