@@ -4,6 +4,7 @@ import express, { type Express } from 'express';
 import pinoHttp from 'pino-http';
 import { env } from './config/env';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware';
+import { authRouter } from './modules/auth/auth.routes';
 import { healthRouter } from './modules/health/health.routes';
 import { usersRouter } from './modules/users/users.routes';
 import { logger } from './utils/logger';
@@ -42,6 +43,7 @@ export function createApp(): Express {
 
   app.use('/api/v1/health', healthRouter);
   app.use('/health', healthRouter);
+  app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/users', usersRouter);
 
   app.use(notFoundHandler);

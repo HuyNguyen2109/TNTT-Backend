@@ -6,6 +6,8 @@ const minimalEnv: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgresql://tntt:tntt_password@localhost:5432/tntt_test',
   REDIS_URL: 'redis://localhost:6379/15',
   JWT_SECRET: 'x'.repeat(32),
+  OIDC_ISSUER_URL: 'https://idp.example.test/realms/tntt',
+  OIDC_CLIENT_ID: 'tntt-web-app',
 };
 
 describe('parseEnv', () => {
@@ -16,6 +18,7 @@ describe('parseEnv', () => {
     expect(parsed.APP_NAME).toBe('tntt');
     expect(parsed.LOG_LEVEL).toBe('info');
     expect(parsed.JWT_TTL_SECONDS).toBe(3600);
+    expect(parsed.OIDC_JWKS_URI).toBeUndefined();
     expect(parsed.USER_CACHE_TTL_SECONDS).toBe(300);
     expect(parsed.RATE_LIMIT_WINDOW_SECONDS).toBe(60);
     expect(parsed.RATE_LIMIT_MAX).toBe(100);
@@ -49,6 +52,62 @@ describe('parseEnv', () => {
     const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
 
     expect(() => parseEnv({ ...minimalEnv, JWT_SECRET: 'too-short' })).toThrow(/JWT_SECRET/);
+
+    stderrSpy.mockRestore();
+  });
+
+  it('requires OIDC issuer and client id', () => {
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const { OIDC_ISSUER_URL: _issuer, ...withoutIssuer } = minimalEnv;
+    const { OIDC_CLIENT_ID: _clientId, ...withoutClientId } = minimalEnv;
+
+    expect(() => parseEnv(withoutIssuer)).toThrow(/OIDC_ISSUER_URL/);
+    expect(() => parseEnv(withoutClientId)).toThrow(/OIDC_CLIENT_ID/);
+    expect(() => parseEnv({ ...minimalEnv, OIDC_CLIENT_ID: '   ' })).toThrow(/OIDC_CLIENT_ID/);
+    expect(() => parseEnv({ ...minimalEnv, OIDC_ISSUER_URL: 'not-a-url' })).toThrow(
+      /OIDC_ISSUER_URL/,
+    );
+
+    stderrSpy.mockRestore();
+  });
+
+  it('accepts an optional OIDC JWKS URI and rejects an invalid one', () => {
+    const parsed = parseEnv({
+      ...minimalEnv,
+      OIDC_JWKS_URI: 'https://idp.example.test/realms/tntt/certs',
+    });
+    expect(parsed.OIDC_JWKS_URI).toBe('https://idp.example.test/realms/tntt/certs');
+
+    const withBlank = parseEnv({ ...minimalEnv, OIDC_JWKS_URI: '   ' });
+    expect(withBlank.OIDC_JWKS_URI).toBeUndefined();
+
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    expect(() => parseEnv({ ...minimalEnv, OIDC_JWKS_URI: 'not-a-url' })).toThrow(
+      /OIDC_JWKS_URI/,
+    );
+    stderrSpy.mockRestore();
+  });
+
+  it('restricts OIDC URLs to http and https', () => {
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_ISSUER_URL: 'ftp://idp.example.test/realms/tntt' }),
+    ).toThrow(/OIDC_ISSUER_URL/);
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_JWKS_URI: 'ftp://idp.example.test/realms/tntt/certs' }),
+    ).toThrow(/OIDC_JWKS_URI/);
+    expect(() =>
+      parseEnv({ ...minimalEnv, OIDC_ISSUER_URL: 'file:///etc/passwd' }),
+    ).toThrow(/OIDC_ISSUER_URL/);
+
+    const parsed = parseEnv({
+      ...minimalEnv,
+      OIDC_ISSUER_URL: 'http://127.0.0.1:4010/application/o/tntt/',
+      OIDC_JWKS_URI: 'http://127.0.0.1:4010/application/o/tntt/jwks/',
+    });
+    expect(parsed.OIDC_ISSUER_URL).toBe('http://127.0.0.1:4010/application/o/tntt/');
+    expect(parsed.OIDC_JWKS_URI).toBe('http://127.0.0.1:4010/application/o/tntt/jwks/');
 
     stderrSpy.mockRestore();
   });

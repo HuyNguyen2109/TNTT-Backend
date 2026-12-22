@@ -26,6 +26,13 @@ export interface UserWithPassword extends User {
   passwordHash: string;
 }
 
+/**
+ * Internal record for SSO account resolution. Stripped to `User` before any API response.
+ */
+export interface SsoUserRecord extends User {
+  ssoSubject: string | null;
+}
+
 export interface CreateUserInput {
   username: string;
   password: string;
@@ -62,6 +69,7 @@ export interface UpdateUserInput {
   holy_birthday?: string | null;
   type?: string;
   class?: string | null;
+  sso_link_verified?: boolean;
 }
 
 export interface UserPatch {
@@ -75,6 +83,7 @@ export interface UserPatch {
   holy_birthday?: string | null;
   type?: string;
   class?: string | null;
+  ssoLinkVerified?: boolean;
 }
 
 export interface ListUsersQuery {

@@ -16,6 +16,9 @@ vi.mock('../../src/modules/users/users.repository', () => ({
   createUser: vi.fn(),
   findUserById: vi.fn(),
   findUserCredentialsByUsername: vi.fn(),
+  findUserBySsoSubject: vi.fn(),
+  findSsoLinkableUserByEmail: vi.fn(),
+  bindSsoSubject: vi.fn(),
   listUsers: vi.fn(),
   updateUser: vi.fn(),
   deleteUser: vi.fn(),
@@ -173,6 +176,7 @@ describe('usersService.register', () => {
     expect(capturedRecord!.passwordHash).not.toContain('password123');
     expect(capturedRecord!.type).toBe('Member');
     expect(capturedRecord!.birthday).toBeNull();
+    expect(capturedRecord).not.toHaveProperty('ssoLinkVerified');
     expect(deleteCacheByPattern).toHaveBeenCalledWith('tntt:user:list:*');
     expect(enqueueNotificationJob).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -183,8 +187,11 @@ describe('usersService.register', () => {
     );
   });
 
-  it('maps a PostgreSQL unique violation to USERNAME_TAKEN', async () => {
-    const duplicateError = Object.assign(new Error('duplicate key value'), { code: '23505' });
+  it('maps a PostgreSQL username unique violation to USERNAME_TAKEN', async () => {
+    const duplicateError = Object.assign(new Error('duplicate key value'), {
+      code: '23505',
+      constraint: 'users_username_key',
+    });
     vi.mocked(usersRepository.createUser).mockRejectedValue(duplicateError);
 
     await expect(
@@ -194,6 +201,29 @@ describe('usersService.register', () => {
         fullname: 'Alice Nguyen',
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'USERNAME_TAKEN' });
+    expect(enqueueNotificationJob).not.toHaveBeenCalled();
+  });
+
+  it('maps a PostgreSQL email unique violation to EMAIL_TAKEN', async () => {
+    vi.mocked(usersRepository.createUser).mockRejectedValue(
+      Object.assign(new Error('duplicate key value'), {
+        code: '23505',
+        constraint: 'users_email_lower_unique_idx',
+      }),
+    );
+
+    await expect(
+      usersService.register({
+        username: 'alice',
+        password: 'password123',
+        fullname: 'Alice Nguyen',
+        email: 'alice@example.com',
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'EMAIL_TAKEN',
+      message: 'Email is already registered',
+    });
     expect(enqueueNotificationJob).not.toHaveBeenCalled();
   });
 
@@ -277,6 +307,13 @@ describe('usersService.update', () => {
     expect(usersRepository.updateUser).not.toHaveBeenCalled();
   });
 
+  it('forbids a non-admin from changing sso_link_verified', async () => {
+    await expect(
+      usersService.update(42, { sso_link_verified: true }, memberActor),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'FORBIDDEN' });
+    expect(usersRepository.updateUser).not.toHaveBeenCalled();
+  });
+
   it('requires an authenticated actor', async () => {
     await expect(usersService.update(42, { fullname: 'Changed' })).rejects.toMatchObject({
       statusCode: 401,
@@ -303,6 +340,66 @@ describe('usersService.update', () => {
     expect(deleteCacheByPattern).toHaveBeenCalledWith('tntt:user:list:*');
   });
 
+  it('resets sso_link_verified when a non-admin changes their email', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(42, { email: 'new@example.com' }, memberActor);
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: false,
+    });
+  });
+
+  it('does not reset sso_link_verified when the email is unchanged case-insensitively', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue(baseUser);
+
+    await usersService.update(42, { email: 'ALICE@Example.com' }, memberActor);
+
+    const patch = vi.mocked(usersRepository.updateUser).mock.calls[0]?.[1];
+    expect(patch).toEqual({ email: 'ALICE@Example.com' });
+    expect(patch).not.toHaveProperty('ssoLinkVerified');
+  });
+
+  it('resets sso_link_verified when an admin changes the email without explicit verification', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(42, { email: 'new@example.com' }, adminActor);
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: false,
+    });
+  });
+
+  it('allows an admin to change email and re-verify SSO linking in the same request', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(
+      42,
+      { email: 'new@example.com', sso_link_verified: true },
+      adminActor,
+    );
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: true,
+    });
+  });
+
   it('hashes a new password before persisting it', async () => {
     let capturedPatch: Parameters<typeof usersRepository.updateUser>[1] | undefined;
     vi.mocked(usersRepository.updateUser).mockImplementation(async (_id, patch) => {
@@ -317,6 +414,17 @@ describe('usersService.update', () => {
     expect(capturedPatch).not.toHaveProperty('password');
   });
 
+  it('lets an admin verify an account for SSO linking without exposing the flag', async () => {
+    vi.mocked(usersRepository.updateUser).mockResolvedValue(baseUser);
+
+    const result = await usersService.update(42, { sso_link_verified: true }, adminActor);
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, { ssoLinkVerified: true });
+    expect(result).toEqual(baseUser);
+    expect(result).not.toHaveProperty('ssoLinkVerified');
+    expect(result).not.toHaveProperty('sso_link_verified');
+  });
+
   it('throws USER_NOT_FOUND when the user does not exist', async () => {
     vi.mocked(usersRepository.updateUser).mockResolvedValue(null);
 
@@ -326,14 +434,34 @@ describe('usersService.update', () => {
     expect(deleteCacheKeys).not.toHaveBeenCalled();
   });
 
-  it('maps a PostgreSQL unique violation on update to USERNAME_TAKEN', async () => {
+  it('maps a PostgreSQL username unique violation on update to USERNAME_TAKEN', async () => {
     vi.mocked(usersRepository.updateUser).mockRejectedValue(
-      Object.assign(new Error('duplicate'), { code: '23505' }),
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_username_key',
+      }),
     );
 
     await expect(
       usersService.update(42, { username: 'taken' }, memberActor),
     ).rejects.toMatchObject({ statusCode: 409, code: 'USERNAME_TAKEN' });
+  });
+
+  it('maps a PostgreSQL email unique violation on update to EMAIL_TAKEN', async () => {
+    vi.mocked(usersRepository.updateUser).mockRejectedValue(
+      Object.assign(new Error('duplicate'), {
+        code: '23505',
+        constraint: 'users_email_lower_unique_idx',
+      }),
+    );
+
+    await expect(
+      usersService.update(42, { email: 'taken@example.com' }, memberActor),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'EMAIL_TAKEN',
+      message: 'Email is already registered',
+    });
   });
 });
 

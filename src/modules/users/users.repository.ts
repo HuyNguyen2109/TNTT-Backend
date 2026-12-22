@@ -4,6 +4,7 @@ import type {
   ListUsersQuery,
   NewUserRecord,
   PaginatedUsers,
+  SsoUserRecord,
   User,
   UserNotification,
   UserPatch,
@@ -28,6 +29,10 @@ interface UserRow extends QueryResultRow {
   notifications: unknown;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+interface SsoUserRow extends UserRow {
+  sso_subject: string | null;
 }
 
 const USER_SELECT_COLUMNS = `
@@ -94,13 +99,17 @@ function mapUserWithPassword(row: UserRow): UserWithPassword {
   return { ...mapUserRow(row), passwordHash: row.password_hash };
 }
 
+function mapSsoUserRecord(row: SsoUserRow): SsoUserRecord {
+  return { ...mapUserRow(row), ssoSubject: row.sso_subject };
+}
+
 export async function createUser(record: NewUserRecord): Promise<User> {
   const result = await db.query<UserRow>(
     `INSERT INTO users (
        username, password_hash, email, holyname, fullname, phone_number,
-       birthday, holy_birthday, type, class
+       birthday, holy_birthday, type, class, sso_link_verified
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE)
      RETURNING ${USER_SELECT_COLUMNS}`,
     [
       record.username,
@@ -140,6 +149,48 @@ export async function findUserCredentialsByUsername(
   );
   const row = result.rows[0];
   return row ? mapUserWithPassword(row) : null;
+}
+
+export async function findUserBySsoSubject(subject: string): Promise<User | null> {
+  const result = await db.query<UserRow>(
+    `SELECT ${USER_SELECT_COLUMNS} FROM users WHERE sso_subject = $1 LIMIT 1`,
+    [subject],
+  );
+  const row = result.rows[0];
+  return row ? mapUserRow(row) : null;
+}
+
+export async function findSsoLinkableUserByEmail(
+  email: string,
+): Promise<SsoUserRecord | null> {
+  const result = await db.query<SsoUserRow>(
+    `SELECT ${USER_SELECT_COLUMNS.trim()}, sso_subject
+     FROM users
+     WHERE LOWER(email) = LOWER($1) AND sso_link_verified = true
+     LIMIT 1`,
+    [email],
+  );
+  const row = result.rows[0];
+  return row ? mapSsoUserRecord(row) : null;
+}
+
+export async function bindSsoSubject(
+  userId: number,
+  subject: string,
+  verifiedEmail: string,
+): Promise<User | null> {
+  const result = await db.query<UserRow>(
+    `UPDATE users
+     SET sso_subject = $1
+     WHERE id = $2
+       AND (sso_subject IS NULL OR sso_subject = $1)
+       AND sso_link_verified = true
+       AND LOWER(email) = LOWER($3)
+     RETURNING ${USER_SELECT_COLUMNS}`,
+    [subject, userId, verifiedEmail],
+  );
+  const row = result.rows[0];
+  return row ? mapUserRow(row) : null;
 }
 
 export async function listUsers(query: ListUsersQuery): Promise<PaginatedUsers> {
@@ -199,6 +250,7 @@ export async function updateUser(id: number, patch: UserPatch): Promise<User | n
     ['holy_birthday', 'holy_birthday'],
     ['type', 'type'],
     ['class', 'class'],
+    ['ssoLinkVerified', 'sso_link_verified'],
   ];
 
   const assignments: string[] = [];

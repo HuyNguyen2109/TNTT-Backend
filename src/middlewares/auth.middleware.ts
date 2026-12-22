@@ -18,12 +18,14 @@ declare global {
   }
 }
 
-function extractBearerToken(header: string | undefined): string | null {
-  if (!header || !header.startsWith('Bearer ')) {
+const BEARER_TOKEN_PATTERN = /^Bearer\s+(\S+)\s*$/i;
+
+export function extractBearerToken(header: string | undefined): string | null {
+  if (!header) {
     return null;
   }
-  const token = header.slice('Bearer '.length).trim();
-  return token.length > 0 ? token : null;
+  const match = BEARER_TOKEN_PATTERN.exec(header);
+  return match?.[1] ?? null;
 }
 
 export function authenticate(req: Request, _res: Response, next: NextFunction): void {
