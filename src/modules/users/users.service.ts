@@ -234,7 +234,19 @@ export async function update(
   const patch: UserPatch = {};
   if (input.username !== undefined) patch.username = input.username;
   if (input.password !== undefined) patch.passwordHash = await hashPassword(input.password);
-  if (input.email !== undefined) patch.email = input.email;
+  if (input.email !== undefined) {
+    patch.email = input.email;
+    const existing = await usersRepository.findUserById(id);
+    const normalizeEmail = (value: string | null | undefined): string | null =>
+      value === null || value === undefined ? null : value.trim().toLowerCase();
+    const emailChanged = normalizeEmail(existing?.email) !== normalizeEmail(input.email);
+    if (emailChanged && !(isAdmin && input.sso_link_verified === true)) {
+      // Changing the email invalidates prior SSO-link verification so a
+      // self-service email change cannot hijack a future SSO identity. An
+      // Admin/root may re-verify explicitly in the same request.
+      patch.ssoLinkVerified = false;
+    }
+  }
   if (input.holyname !== undefined) patch.holyname = input.holyname;
   if (input.fullname !== undefined) patch.fullname = input.fullname;
   if (input.phone_number !== undefined) patch.phone_number = input.phone_number;

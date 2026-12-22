@@ -92,7 +92,13 @@ Account resolution is bound to the immutable OIDC `sub`:
   (`users.sso_link_verified = true`). The account's `sso_subject` is bound
   atomically; binding does not change `updated_at`.
 - Accounts already bound to a different subject return
-  `403 SSO_IDENTITY_CONFLICT`; rebinding is never performed.
+  `403 SSO_IDENTITY_CONFLICT`; rebinding is never performed. The conditional
+  `UPDATE` re-checks `sso_link_verified = true` and the verified email to
+  prevent a time-of-check/time-of-use race.
+- Changing a user's email through `PATCH /api/v1/users/:id` resets
+  `sso_link_verified` to `false` (unless an Admin/root explicitly sends
+  `sso_link_verified: true` in the same request), so a self-service email
+  change cannot be used to hijack a future SSO identity.
 - Unknown subjects, accounts without a verified email match, and ineligible
   accounts return `403 USER_NOT_FOUND`.
 
@@ -122,13 +128,15 @@ the discovery document is authoritative and used for exact `iss` validation;
 a trailing slash difference between the configured URL and the discovered
 issuer is tolerated (for example Zitadel publishes `https://idp.example.com`
 while a config may use `https://idp.example.com/`). If `OIDC_JWKS_URI` is set,
-discovery is skipped and `OIDC_ISSUER_URL` must match the token `iss` exactly.
+discovery is skipped for JWKS/ID-token verification and `OIDC_ISSUER_URL` must
+match the token `iss` exactly; the userinfo fallback (when the ID token has no
+verified email) still requires discovery to locate `userinfo_endpoint`.
 The SSO verify rate limiter (`sso-verify` scope) keys by request IP, which is
 the BFF IP behind the BFF proxy; tune `RATE_LIMIT_MAX` if the shared BFF bucket
 needs a higher limit.
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `OIDC_ISSUER_URL` | yes | Discovery base / expected issuer (`http`/`https`); discovery uses `<issuer>/.well-known/openid-configuration` and its `issuer` is used for `iss` validation |
+| `OIDC_ISSUER_URL` | yes | Discovery base / expected issuer (`http`/`https`); discovery uses `<issuer>/.well-known/openid-configuration` and its `issuer` is used for `iss` validation (userinfo fallback also uses discovery) |
 | `OIDC_CLIENT_ID` | yes | Expected `aud` value |
-| `OIDC_JWKS_URI` | no | Explicit `http`/`https` JWKS URL; skips discovery when set (then `OIDC_ISSUER_URL` is the exact expected `iss`) |
+| `OIDC_JWKS_URI` | no | Explicit `http`/`https` JWKS URL; skips discovery for token verification only when set (then `OIDC_ISSUER_URL` is the exact expected `iss`; userinfo fallback still needs discovery) |

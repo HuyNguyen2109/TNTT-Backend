@@ -340,6 +340,66 @@ describe('usersService.update', () => {
     expect(deleteCacheByPattern).toHaveBeenCalledWith('tntt:user:list:*');
   });
 
+  it('resets sso_link_verified when a non-admin changes their email', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(42, { email: 'new@example.com' }, memberActor);
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: false,
+    });
+  });
+
+  it('does not reset sso_link_verified when the email is unchanged case-insensitively', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue(baseUser);
+
+    await usersService.update(42, { email: 'ALICE@Example.com' }, memberActor);
+
+    const patch = vi.mocked(usersRepository.updateUser).mock.calls[0]?.[1];
+    expect(patch).toEqual({ email: 'ALICE@Example.com' });
+    expect(patch).not.toHaveProperty('ssoLinkVerified');
+  });
+
+  it('resets sso_link_verified when an admin changes the email without explicit verification', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(42, { email: 'new@example.com' }, adminActor);
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: false,
+    });
+  });
+
+  it('allows an admin to change email and re-verify SSO linking in the same request', async () => {
+    vi.mocked(usersRepository.findUserById).mockResolvedValue(baseUser);
+    vi.mocked(usersRepository.updateUser).mockResolvedValue({
+      ...baseUser,
+      email: 'new@example.com',
+    });
+
+    await usersService.update(
+      42,
+      { email: 'new@example.com', sso_link_verified: true },
+      adminActor,
+    );
+
+    expect(usersRepository.updateUser).toHaveBeenCalledWith(42, {
+      email: 'new@example.com',
+      ssoLinkVerified: true,
+    });
+  });
+
   it('hashes a new password before persisting it', async () => {
     let capturedPatch: Parameters<typeof usersRepository.updateUser>[1] | undefined;
     vi.mocked(usersRepository.updateUser).mockImplementation(async (_id, patch) => {

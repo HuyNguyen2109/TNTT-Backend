@@ -55,7 +55,11 @@ export async function verifySsoToken(
         user = toPublicUser(matched);
       } else {
         try {
-          const bound = await usersRepository.bindSsoSubject(matched.id, identity.sub);
+          const bound = await usersRepository.bindSsoSubject(
+            matched.id,
+            identity.sub,
+            verifiedEmail,
+          );
           if (!bound) {
             throw ssoIdentityConflict();
           }

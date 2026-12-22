@@ -98,7 +98,11 @@ describe('authService.verifySsoToken', () => {
     const result = await authService.verifySsoToken('oidc-id-token');
 
     expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('Alice@Example.com');
-    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(
+      42,
+      'subject-123',
+      'Alice@Example.com',
+    );
     expect(result.user).toEqual(baseUser);
     expect(result.user.updatedAt).toBe(baseUser.updatedAt);
     expect(result.user).not.toHaveProperty('ssoSubject');
@@ -122,7 +126,11 @@ describe('authService.verifySsoToken', () => {
 
     expect(fetchUserInfo).toHaveBeenCalledWith('oidc-access-token', 'subject-123');
     expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
-    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(
+      42,
+      'subject-123',
+      'alice@example.com',
+    );
     expect(result.user).toEqual(baseUser);
   });
 

@@ -174,13 +174,20 @@ export async function findSsoLinkableUserByEmail(
   return row ? mapSsoUserRecord(row) : null;
 }
 
-export async function bindSsoSubject(userId: number, subject: string): Promise<User | null> {
+export async function bindSsoSubject(
+  userId: number,
+  subject: string,
+  verifiedEmail: string,
+): Promise<User | null> {
   const result = await db.query<UserRow>(
     `UPDATE users
      SET sso_subject = $1
-     WHERE id = $2 AND (sso_subject IS NULL OR sso_subject = $1)
+     WHERE id = $2
+       AND (sso_subject IS NULL OR sso_subject = $1)
+       AND sso_link_verified = true
+       AND LOWER(email) = LOWER($3)
      RETURNING ${USER_SELECT_COLUMNS}`,
-    [subject, userId],
+    [subject, userId, verifiedEmail],
   );
   const row = result.rows[0];
   return row ? mapUserRow(row) : null;

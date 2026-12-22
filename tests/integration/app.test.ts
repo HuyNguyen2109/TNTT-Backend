@@ -495,7 +495,11 @@ describe('sso verify HTTP flow', () => {
     expect(response.status).toBe(200);
     expect(fetchUserInfo).toHaveBeenCalledWith('oidc-access-token', 'subject-123');
     expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
-    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(
+      42,
+      'subject-123',
+      'alice@example.com',
+    );
     expect(response.body.data.user).toEqual(baseUser);
     expect(JSON.stringify(response.body)).not.toContain('password');
   });
@@ -535,7 +539,11 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(200);
     expect(usersRepository.findSsoLinkableUserByEmail).toHaveBeenCalledWith('alice@example.com');
-    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(
+      42,
+      'subject-123',
+      'alice@example.com',
+    );
     expect(response.body.data.user).toEqual(baseUser);
     expect(response.body.data.user).not.toHaveProperty('ssoSubject');
     expect(response.body.data.user).not.toHaveProperty('passwordHash');
@@ -582,7 +590,11 @@ describe('sso verify HTTP flow', () => {
 
     expect(response.status).toBe(403);
     expect(response.body.error.code).toBe('SSO_IDENTITY_CONFLICT');
-    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(42, 'subject-123');
+    expect(usersRepository.bindSsoSubject).toHaveBeenCalledWith(
+      42,
+      'subject-123',
+      'alice@example.com',
+    );
   });
 
   it('rejects a verified email with no provisioned account with 403 USER_NOT_FOUND', async () => {
